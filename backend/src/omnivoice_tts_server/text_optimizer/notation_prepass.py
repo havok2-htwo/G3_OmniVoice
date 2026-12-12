@@ -466,7 +466,9 @@ _SPACED_UNICODE_MINUS = js(r"(?<=[\d%€$£)\]]|(?<![\p{L}\p{Nd}_])\p{L})[ \t]+�
 _DASH_SIGN = js(r"(?<![^\s:(\[])(?<!\d[ \t]*)[–—](?=\d)", "g")
 _UNICODE_MINUS = js(r"−(?=\s?\d)", "g")
 _ZONE_SIGN = js(r"\b(" + TIME_ZONE_SOURCE + r")(?:(-)|\+(?=\d{2}:?\d{2}\b))(?=\d)", "g")
-_TIMES_SIGN = js(r"(\d[\d.,]*)[ \t]?×[ \t]?(?=(\d+(?:[.,]\d+)*))", "g")
+# Code-Review 11/26 P09j (Bug 1146): the left boundary keeps the greedy group from restarting at every
+# digit of a long number run (quadratic; 98 % of the optimizer's time on long digit lists).
+_TIMES_SIGN = js(r"(?<![\d.,])(\d[\d.,]*)[ \t]?×[ \t]?(?=(\d+(?:[.,]\d+)*))", "g")
 _DIVISION_SIGN = js(r"[ \t]*÷[ \t]*", "g")
 _GLUED_PLUS_MINUS = js(r"(?<=[\p{L}\d])(?=[±∓][ \t]?\d)", "gu")
 _PLUS_MINUS = js(r"±\s?(?=\d)", "g")

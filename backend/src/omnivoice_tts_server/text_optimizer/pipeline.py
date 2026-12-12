@@ -8,6 +8,7 @@ from typing import Optional
 
 from .de import optimize_german_tts_text
 from .en import optimize_english_tts_text
+from .uk import optimize_ukrainian_tts_text
 from .jsre import js_trim
 from .markdown_stripper import strip_markdown_for_tts
 from .post_processor import post_process_tts_text
@@ -30,9 +31,9 @@ from .shared import (
 def optimize_tts_text_for_language(
     text: str, language: Optional[str], stage: str = "final", *, options: Optional[TtsOptimizeOptions] = None
 ) -> TtsAlgorithmOptimizationResult:
-    """``optimizeTtsTextForLanguage``: de* -> German passes, en* -> English passes, anything else
-    -> whitespace finalize only. ``options`` carries the TS ``TtsOptimizeOptions``; ``stage`` sets
-    its stage."""
+    """``optimizeTtsTextForLanguage``: de* -> German passes, en* -> English passes, uk* ->
+    Ukrainian passes, anything else -> whitespace finalize only. ``options`` carries the TS
+    ``TtsOptimizeOptions``; ``stage`` sets its stage."""
     opts = replace(options or TtsOptimizeOptions(), stage=stage)
     normalized_language = js_trim(language or "").lower()
     if not js_trim(text or ""):
@@ -41,6 +42,8 @@ def optimize_tts_text_for_language(
         return optimize_german_tts_text(text, opts)
     if normalized_language.startswith("en"):
         return optimize_english_tts_text(text, opts)
+    if normalized_language.startswith("uk"):
+        return optimize_ukrainian_tts_text(text, opts)
     return TtsAlgorithmOptimizationResult(finalize_optimized_text(text), [], normalized_language or None)
 
 
@@ -119,7 +122,7 @@ def build_deterministic_tts_text(
         if reduced_urls == 0
         and markdown_free == source
         and len(semantic_rules) == 1
-        and semantic_rules[0] in ("list_marker_de", "list_marker_en")
+        and semantic_rules[0] in ("list_marker_de", "list_marker_en", "list_marker_uk")
         else None
     )
 

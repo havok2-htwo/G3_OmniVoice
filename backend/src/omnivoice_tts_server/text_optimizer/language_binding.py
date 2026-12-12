@@ -3,7 +3,8 @@
 ``detect_hint_language_from_text`` votes with notation that only one of German
 or English writes; ``resolve_tts_language_binding`` falls back to a UI/default
 language unless the text carries the other convention's digit grouping or its writing does not
-fit that language (text_orthography.py).
+fit that language (text_orthography.py). Under a Ukrainian UI language a text written in Ukrainian
+binds Ukrainian before the notation vote (docs/257 §6).
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ ENGLISH_LANGUAGE_ANCHORS = (
 FOREIGN_GROUPING_BY_LANGUAGE = {
     "de": js(r"(?<![\d.,])\b[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?\b(?![.,]\d)", ""),
     "en": js(r"(?<![\d.,])\b[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?\b(?![.,]\d)", ""),
+    # Ukrainian reader (decimal comma, as German), English-grouped digits.
+    "uk": js(r"(?<![\d.,])\b[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?\b(?![.,]\d)", ""),
 }
 
 
@@ -59,7 +62,7 @@ def detect_hint_language_from_text(text: str) -> Optional[str]:
 def resolve_tts_language_binding(
     text: str, ui_language: Optional[str], answer_language: Optional[dict] = None
 ) -> tuple[str, str]:
-    """``resolveTtsLanguageBinding`` -> (language '' | 'de' | 'en', origin).
+    """``resolveTtsLanguageBinding`` -> (language '' | 'de' | 'en' | 'uk', origin).
 
     origin is 'chunk_notation', 'ui_locale_fallback', 'writing_not_ui_language' (the text's writing
     does not fit the fallback language, Bugs 182/424) or 'none'; with a detector verdict
@@ -77,11 +80,19 @@ def resolve_tts_language_binding(
         if foreign_grouping is not None and foreign_grouping.test(text or ""):
             return "", "none"
         return language, origin
+    # Without a detector verdict the set language is the rule, exactly as before.
+    ui = js_trim(ui_language or "").lower()
+    fallback = "de" if ui.startswith("de") else "en" if ui.startswith("en") else "uk" if ui.startswith("uk") else ""
+    # docs/257 §6: under a Ukrainian UI a text written in Ukrainian binds Ukrainian before the de/en
+    # notation anchors, which read a dotted date or a decimal comma as German ("02.12.2026" in a
+    # Ukrainian answer got German number words). Only the writing decides (text_orthography.py).
+    if fallback == "uk" and text_orthography_allows_language(text or "", "uk"):
+        if FOREIGN_GROUPING_BY_LANGUAGE["uk"].test(text or ""):
+            return "", "none"
+        return "uk", "ui_locale_fallback"
     detected = detect_hint_language_from_text(text)
     if detected:
         return detected, "chunk_notation"
-    ui = js_trim(ui_language or "").lower()
-    fallback = "de" if ui.startswith("de") else "en" if ui.startswith("en") else ""
     if not fallback:
         return "", "none"
     foreign = FOREIGN_GROUPING_BY_LANGUAGE.get(fallback)

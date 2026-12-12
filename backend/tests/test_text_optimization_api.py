@@ -116,6 +116,14 @@ def test_upstream_normalize_text_is_dropped_once_the_optimizer_bound_de_or_en(tm
     )
     assert untouched.text_optimization['language'] == 'en' and untouched.text_optimization['applied_rules'] == []
     assert untouched.request.metadata == metadata
+    # Ukrainian (docs/257) is verbalized as well, so upstream normalisation is dropped there too.
+    ukrainian = submit(
+        queue,
+        SpeechRequest(input='Ціна 150 грн.', language='Українська', text_optimization=True, metadata=dict(metadata)),
+    )
+    assert ukrainian.text_optimization['language'] == 'uk'
+    assert ukrainian.spoken_text == "Ціна сто п'ятдесят гривень."
+    assert ukrainian.request.metadata == {'pad_duration': 0.0}
 
 
 def test_ref_text_and_instructions_are_never_touched(tmp_path) -> None:
@@ -422,6 +430,12 @@ def test_dry_run_endpoints() -> None:
     assert floor.json()['text'] == 'Pokémon kam 1996 raus.'
     admin = client.post('/api/admin/text/optimize', json={'input': 'See you at 7pm.', 'language': 'en'})
     assert admin.status_code == 200 and admin.json()['text'] == 'See you at seven P-M.'
+    for language in ('uk', 'Українська', 'Auto'):
+        ukrainian = client.post('/api/v1/text/optimize', json={'input': 'Зустріч о 14:30, 5 файлів.', 'language': language})
+        assert ukrainian.status_code == 200
+        assert ukrainian.json()['text'] == "Зустріч о чотирнадцятій тридцять, п'ять файлів."
+        assert ukrainian.json()['language'] == 'uk'
+        assert ukrainian.json()['binding_origin'] == ('text_writing' if language == 'Auto' else 'request')
 
 
 def test_dry_run_rejects_what_synthesis_rejects_and_falls_back_on_errors(monkeypatch) -> None:

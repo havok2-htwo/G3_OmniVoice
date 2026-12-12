@@ -1,8 +1,8 @@
 """The Genesis3 TS unit tests of the ported functions, replayed against the Python port.
 
 tests/fixtures/text_optimizer/ts_unit_cases.json.gz was recorded by running the TS test files
-(tts-language-optimizer, tts-language-binding, tts-hint-language-detection,
-tts-text-post-processor) under an assertion-recording runner that wraps the ported functions:
+(tts-language-optimizer, tts-language-optimizer-uk, tts-language-binding,
+tts-hint-language-detection, tts-text-post-processor) under an assertion-recording runner that wraps the ported functions:
 
 * ``assertions``: every ``expect(actual).<matcher>(expected)`` of a passing test whose ``actual``
   came from a ported function, with the call (function + arguments) and the accessor that
@@ -15,7 +15,9 @@ tts-text-post-processor) under an assertion-recording runner that wraps the port
 
 Not covered: assertions on the hint injector (injectTtsHintsForLanguage), the spoken number
 fidelity gate, the language detector, the opaque identifier reduction, SentenceChunker and the
-Markdown table parser, none of which are ported (G3_OmniVoice keeps its own sentence splitter).
+Markdown table parser with its table/code-block announcements, none of which are ported
+(G3_OmniVoice keeps its own sentence splitter). BigInt arguments (integerToUkrainianWords) were
+recorded as {"__bigint": "<digits>"}.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import pytest
 
 from omnivoice_tts_server.text_optimizer import language_binding, latex_math, markdown_html, markdown_inline
 from omnivoice_tts_server.text_optimizer import markdown_stripper, pipeline, post_processor, reference_links, shared
-from omnivoice_tts_server.text_optimizer import text_orthography
+from omnivoice_tts_server.text_optimizer import text_orthography, uk
 from omnivoice_tts_server.text_optimizer.de import join_german_spaced_thousands
 from omnivoice_tts_server.text_optimizer.jsre import js
 from omnivoice_tts_server.text_optimizer.notation_prepass import is_slash_day_month
@@ -55,6 +57,11 @@ def _optimizer_result(result) -> dict:
     return out
 
 
+def _bigint(value):
+    """A BigInt argument as the recorder wrote it ({"__bigint": "21"})."""
+    return int(value['__bigint']) if isinstance(value, dict) and '__bigint' in value else value
+
+
 def _string_arg(args: list, index: int):
     return args[index] if len(args) > index and isinstance(args[index], str) else None
 
@@ -69,6 +76,16 @@ def run_ts_function(fn: str, args: list):
             text or '', _string_arg(args, 1), options.get('stage') or 'final', options=shared.TtsOptimizeOptions(**flags)
         )
         return _optimizer_result(result)
+    if fn == 'optimizeUkrainianTtsText':
+        options = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
+        flags = {_OPTION_KEYS[key]: value for key, value in options.items() if key in _OPTION_KEYS}
+        return _optimizer_result(uk.optimize_ukrainian_tts_text(text or '', shared.TtsOptimizeOptions(**flags)))
+    if fn == 'integerToUkrainianWords':
+        return uk.integer_to_ukrainian_words(_bigint(args[0]), *args[1:])
+    if fn == 'ordinalToUkrainianWords':
+        return uk.ordinal_to_ukrainian_words(args[0], args[1])
+    if fn == 'spellUkrainianDigits':
+        return uk.spell_ukrainian_digits(text)
     if fn == 'buildDeterministicTtsFallback':
         params = args[0]
         source = params.get('sourceText')
@@ -225,3 +242,8 @@ def test_fixture_covers_the_ported_suites() -> None:
     assert len(CASES['calls']) >= 450
     assert 'tts-language-optimizer/notation-prepass.test.ts' in files
     assert 'tts-language-binding/ui-locale-fallback.test.ts' in files
+    assert {
+        'tts-language-optimizer-uk/uk-numbers.test.ts',
+        'tts-language-optimizer-uk/uk-dates-money-units.test.ts',
+        'tts-language-optimizer-uk/uk-floor-and-binding.test.ts',
+    } <= files

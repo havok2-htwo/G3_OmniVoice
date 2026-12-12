@@ -3,6 +3,11 @@
 Does the text's own WRITING allow the fallback language? Reads orthography, never vocabulary:
 the script, the alphabet (letters the language does not have in more than the odd loanword), and
 for German one positive sign (ä/ö/ü/ß, a decimal comma, or German noun capitalisation).
+
+Ukrainian (docs/257 §6) is read the same way: Cyrillic letters outweigh Latin ones, no more than
+the odd word holds a Cyrillic letter the Ukrainian alphabet does not have (ы, э, ъ, ё: Russian
+and others), and the text shows one letter only Ukrainian writes (і, ї, є, ґ). Latin words
+(names, products, code) say nothing against it.
 """
 
 from __future__ import annotations
@@ -17,6 +22,10 @@ _LATIN_LETTER = js(r"\p{Script=Latin}", "u")
 _LETTER = js(r"\p{L}", "u")
 _ALPHABET_LETTER = {"de": js(r"[A-Za-zÄÖÜäöüß]", ""), "en": js(r"[A-Za-z]", "")}
 _GERMAN_LETTER = js(r"[ÄÖÜäöüß]", "")
+_CYRILLIC_LETTER = js(r"\p{Script=Cyrillic}", "u")
+# Cyrillic letters outside the Ukrainian alphabet, and the letters only Ukrainian writes.
+_NON_UKRAINIAN_CYRILLIC = js(r"[ЫыЭэЪъЁё]", "u")
+_UKRAINIAN_LETTER = js(r"[ІіЇїЄєҐґ]", "u")
 _DECIMAL_COMMA = js(r"(?<![\d.,])\d+,\d{1,2}(?![\d,])", "")
 _SKIPPABLE_BEFORE_WORD = js(r"[\s\"'„“”‚‘’»«()[\]{}*_#>•·`–—-]", "u")
 _SENTENCE_END = js(r"[.!?…]", "u")
@@ -58,6 +67,9 @@ class TextOrthographyProfile:
     words: int = 0
     latin_letters: int = 0
     other_script_letters: int = 0
+    cyrillic_letters: int = 0
+    # Words with a Cyrillic letter the Ukrainian alphabet does not have.
+    words_outside_ukrainian_alphabet: int = 0
     words_outside_alphabet: dict = field(default_factory=lambda: {"de": 0, "en": 0})
     inner_words: int = 0
     capitalised_inner_words: int = 0
@@ -73,6 +85,8 @@ def profile_text_orthography(text: str) -> TextOrthographyProfile:
             profile.latin_letters += 1
         else:
             profile.other_script_letters += 1
+        if _CYRILLIC_LETTER.test(char):
+            profile.cyrillic_letters += 1
     for match in _WORD_PATTERN.finditer(source):
         word = match.group(0)
         index = match.start()
@@ -85,6 +99,8 @@ def profile_text_orthography(text: str) -> TextOrthographyProfile:
             profile.words_outside_alphabet["de"] += 1
         if _has_latin_letter_outside(word, _ALPHABET_LETTER["en"]):
             profile.words_outside_alphabet["en"] += 1
+        if _NON_UKRAINIAN_CYRILLIC.test(word):
+            profile.words_outside_ukrainian_alphabet += 1
         if len(word) < 2 or _is_all_upper_case(word):
             continue
         if _starts_sentence(source, index):
@@ -96,7 +112,10 @@ def profile_text_orthography(text: str) -> TextOrthographyProfile:
 
 
 def text_orthography_allows_language(text: str, language: str) -> bool:
-    """``textOrthographyAllowsLanguage``: the writing allows German/English as the fallback reading."""
+    """``textOrthographyAllowsLanguage``: the writing allows German/English/Ukrainian as the fallback
+    reading; for Ukrainian there must be a positive sign. False for any other language."""
+    if language.startswith("uk"):
+        return _text_orthography_allows_ukrainian(text)
     lang = "de" if language.startswith("de") else "en" if language.startswith("en") else None
     if not lang:
         return False
@@ -114,3 +133,14 @@ def text_orthography_allows_language(text: str, language: str) -> bool:
     if profile.inner_words < _MIN_INNER_WORDS_FOR_CAPITALISATION:
         return True
     return profile.capitalised_inner_words >= profile.inner_words * _MIN_GERMAN_CAPITAL_SHARE
+
+
+def _text_orthography_allows_ukrainian(text: str) -> bool:
+    source = unicodedata.normalize("NFC", text or "")
+    profile = profile_text_orthography(source)
+    if profile.cyrillic_letters == 0 or profile.cyrillic_letters < profile.latin_letters:
+        return False
+    outside = profile.words_outside_ukrainian_alphabet
+    if outside >= _MIN_FOREIGN_ALPHABET_WORDS and outside >= profile.words * _MIN_FOREIGN_ALPHABET_SHARE:
+        return False
+    return _UKRAINIAN_LETTER.test(source)

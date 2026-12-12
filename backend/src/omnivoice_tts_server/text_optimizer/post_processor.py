@@ -21,9 +21,13 @@ from .spoken_abbreviations import (
     GERMAN_NUMBER_WORD_SOURCE,
     SPOKEN_ABBREVIATIONS_DE,
     SPOKEN_ABBREVIATIONS_EN,
+    SPOKEN_ABBREVIATIONS_UK,
+    UKRAINIAN_NUMBER_WORD_SOURCE,
     speak_english_day,
     speak_german_day,
 )
+
+# The languages whose rules this module has (the bound speech language): de, en, uk.
 
 # Upper-case words a bundled Genesis plugin keeps as words (tts.wordTokens); none in OmniVoice.
 PLUGIN_TTS_WORD_TOKENS: frozenset[str] = frozenset()
@@ -46,7 +50,7 @@ class _Rule:
         self.bound_only = bound_only
 
 
-_NUMBER_SOURCE = {"de": GERMAN_NUMBER_WORD_SOURCE, "en": ENGLISH_NUMBER_WORD_SOURCE}
+_NUMBER_SOURCE = {"de": GERMAN_NUMBER_WORD_SOURCE, "en": ENGLISH_NUMBER_WORD_SOURCE, "uk": UKRAINIAN_NUMBER_WORD_SOURCE}
 _WHITESPACE_CHAR = js(r"\s", "")
 
 
@@ -175,6 +179,7 @@ DOTTED_ABBREVIATION_REPLACEMENTS: list[_Rule] = [
     _Rule("abbr_w", js(r"\bw\/(?=\s)", "g"), "with", "en"),
     *_listed_abbreviation_rules(SPOKEN_ABBREVIATIONS_DE, "de"),
     *_listed_abbreviation_rules(SPOKEN_ABBREVIATIONS_EN, "en"),
+    *_listed_abbreviation_rules(SPOKEN_ABBREVIATIONS_UK, "uk"),
     _Rule(
         "abbr_weekday_de",
         js(r"(?<![\p{L}\p{N}.])(Mo|Di|Mi|Do|Fr|Sa|So)\.(?=\s|[,;:)]|$)", "gu"),
@@ -279,7 +284,7 @@ def _spell_out_letters(value: str) -> str:
     return "-".join(value)
 
 
-_SPOKEN_NAME_DOT = {"de": "punkt", "en": "dot"}
+_SPOKEN_NAME_DOT = {"de": "punkt", "en": "dot", "uk": "крапка"}
 _SPACES_AND_HYPHENS = js(r"[\s-]+", "g")
 _FILENAME_LITERAL = js(r"\b([\p{L}\p{N}][\p{L}\p{N}_-]*)([ \t]?)\.([A-Za-z0-9]{1,10})\b", "giu")
 _FILENAME_SPOKEN_DOT = js(r"\b([\p{L}\p{N}][\p{L}\p{N}_-]*)\s+(?:[Dd][Oo][Tt]|punkt)\s+()([A-Za-z0-9]{1,10})\b", "gu")
@@ -333,7 +338,7 @@ _NOT_AFTER_DETERMINER_SOURCE = (
 )
 
 _HOME_TILDE_PATTERN = js(r"(?<=^|\s)~(?=[ \t]+\.\p{Ll})", "gmu")
-_SPOKEN_HOME_TILDE = {"de": "Tilde", "en": "tilde"}
+_SPOKEN_HOME_TILDE = {"de": "Tilde", "en": "tilde", "uk": "тильда"}
 _DOT = js(r"\.", "g")
 
 
@@ -594,7 +599,7 @@ def post_process_tts_text(text: str, language: Optional[str] = None) -> tuple[st
         return result, applied_rules
 
     normalized_language = js_trim(language or "").lower()[:2]
-    bound_language = normalized_language if normalized_language in ("de", "en") else None
+    bound_language = normalized_language if normalized_language in ("de", "en", "uk") else None
 
     result, urls = _protect_direct_urls(result)
 

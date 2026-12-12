@@ -142,7 +142,7 @@ class SpeechRequest(BaseModel):
     x_vector_only_mode: bool = False
     seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
     metadata: dict[str, Any] = Field(default_factory=dict)
-    # Spoken-text optimization (dates, numbers, units, URLs, Markdown -> words) for de/en.
+    # Spoken-text optimization (dates, numbers, units, URLs, Markdown -> words) for de/en/uk.
     # None = admin default (text_optimization_default) for public requests, 'off' otherwise.
     # Also accepts true/false. 'llm' is reserved. ref_text / instructions are never touched.
     text_optimization: TextOptimizationMode | None = None

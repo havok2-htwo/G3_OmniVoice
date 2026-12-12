@@ -18,16 +18,21 @@ from .modes import (  # noqa: F401  (re-exported)
 from .omnivoice_tags import protect_inline_tags, restore_inline_tags
 from .pipeline import build_deterministic_tts_text
 from .text_language import detect_word_language, words_contradict
+from .text_orthography import text_orthography_allows_language
 
 logger = logging.getLogger("omnivoice_tts_server.text_optimizer")
 
 _LANG_DE = regex.compile(r"^(?:de|deu|ger)(?:[-_].*)?$")
 _LANG_EN = regex.compile(r"^(?:en|eng)(?:[-_].*)?$")
+_LANG_UK = regex.compile(r"^(?:uk|ukr)(?:[-_].*)?$")
 _LANGUAGE_NAMES = {
     "deutsch": "de",
     "german": "de",
     "englisch": "en",
     "english": "en",
+    "ukrainian": "uk",
+    "ukrainisch": "uk",
+    "українська": "uk",
 }
 
 # Wall-clock budget for the rule passes of one text. Prose runs ~1 s per 25k characters;
@@ -38,14 +43,18 @@ OPTIMIZER_TIME_BUDGET_SECONDS = 5.0
 
 
 def resolve_optimizer_language(request_language: Optional[str], text: str) -> tuple[Optional[str], str]:
-    """Bind the optimizer language: (language 'de'/'en' or None, origin).
+    """Bind the optimizer language: (language 'de'/'en'/'uk' or None, origin).
 
-    An explicit de/en request language is used as given ('request'). Any other explicit
-    language is a no-op ('unsupported_language'): the German/English rule sets would
-    otherwise rewrite e.g. French text.
+    An explicit de/en/uk request language is used as given ('request'). Any other explicit
+    language is a no-op ('unsupported_language'): the German/English/Ukrainian rule sets
+    would otherwise rewrite e.g. French text.
 
     'Auto' or no language:
 
+    * text written in Ukrainian (Genesis textOrthography: more Cyrillic than Latin letters,
+      a letter only Ukrainian writes - і ї є ґ -, Russian ы э ъ ё in no more than the odd
+      word) binds Ukrainian ('text_writing') through the Genesis binding with Ukrainian as
+      the set language, which still refuses English digit grouping ("12,500" -> 'none');
     * the Genesis notation vote (dd.mm.yyyy, 1.234,56, 29,90 €, 3:30 PM, ...) binds
       ('chunk_notation') unless the text's function words say another language or the
       text is mostly non-Latin script ('other_language') - Dutch, Polish, Italian,
@@ -56,6 +65,9 @@ def resolve_optimizer_language(request_language: Optional[str], text: str) -> tu
     """
     value = (request_language or "").strip().lower()
     if not value or value == "auto":
+        if text_orthography_allows_language(text, "uk"):
+            language, _origin = resolve_tts_language_binding(text, "uk")
+            return (language, "text_writing") if language else (None, "none")
         language, origin = resolve_tts_language_binding(text, None)
         if language:
             if words_contradict(text, language):
@@ -70,6 +82,8 @@ def resolve_optimizer_language(request_language: Optional[str], text: str) -> tu
         return "de", "request"
     if _LANG_EN.match(value):
         return "en", "request"
+    if _LANG_UK.match(value):
+        return "uk", "request"
     return None, "unsupported_language"
 
 
@@ -115,7 +129,7 @@ def optimize_text(
     stage: str = "final",
     time_budget_seconds: Optional[float] = OPTIMIZER_TIME_BUDGET_SECONDS,
 ) -> TextOptimizationOutcome:
-    """Run the deterministic pipeline on ``text`` for a request language (de/en/Auto).
+    """Run the deterministic pipeline on ``text`` for a request language (de/en/uk/Auto).
 
     OmniVoice-specific wrappers around the Genesis pipeline: line endings are
     normalised (CRLF, CR, U+2028/U+2029), paragraph breaks are reduced to a single

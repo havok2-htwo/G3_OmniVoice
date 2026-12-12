@@ -111,6 +111,8 @@ def test_all_nonverbal_tags_and_arpabet_spans_are_protected() -> None:
     [
         ('de', 'de'), ('DE', 'de'), ('de-DE', 'de'), ('de_AT', 'de'), ('Deutsch', 'de'), ('German', 'de'),
         ('en', 'en'), ('en-US', 'en'), ('English', 'en'), ('Englisch', 'en'),
+        ('uk', 'uk'), ('UK', 'uk'), ('uk-UA', 'uk'), ('ukr', 'uk'), ('Ukrainian', 'uk'), ('Ukrainisch', 'uk'),
+        ('Українська', 'uk'), ('ru', None), ('Русский', None),
         ('fr', None), ('Français', None), ('zh', None), ('Dene', None),
     ],
 )
@@ -167,6 +169,44 @@ def test_auto_notation_binding_is_dropped_for_other_languages(text) -> None:
         assert (outcome.language, outcome.binding_origin) == (None, 'other_language')
 
 
+UKRAINIAN_TEXT = 'Зустріч 2 грудня 2026 року о 14:30, тривалість 2 години, ціна 150 грн.'
+SPOKEN_UKRAINIAN = (
+    'Зустріч другого грудня дві тисячі двадцять шостого року о чотирнадцятій тридцять, '
+    'тривалість дві години, ціна сто п\'ятдесят гривень.'
+)
+
+
+@pytest.mark.parametrize('request_language', ['uk', 'uk-UA', 'Українська', 'Ukrainian'])
+def test_explicit_ukrainian_request_reaches_the_ukrainian_pipeline(request_language) -> None:
+    outcome = optimize_text(f'[laughter] {UKRAINIAN_TEXT}', request_language)
+    assert (outcome.language, outcome.binding_origin) == ('uk', 'request')
+    assert outcome.text == f'[laughter] {SPOKEN_UKRAINIAN}'
+    assert {'date_uk_day_month', 'time_uk', 'currency_suffix_uk'} <= set(outcome.applied_rules)
+
+
+@pytest.mark.parametrize('request_language', [None, 'Auto'])
+def test_auto_binds_ukrainian_from_the_writing(request_language) -> None:
+    # The dotted date is German notation; the Ukrainian writing binds first (docs/257 §6).
+    outcome = optimize_text('Сьогодні 02.12.2026, ціна 3,5 грн.', request_language)
+    assert (outcome.language, outcome.binding_origin) == ('uk', 'text_writing')
+    assert outcome.text == (
+        'Сьогодні другого грудня дві тисячі двадцять шостого року, ціна три цілих п\'ять десятих грн.'
+    )
+    assert resolve_optimizer_language(request_language, UKRAINIAN_TEXT) == ('uk', 'text_writing')
+    # English grouping in a Ukrainian text would change the value under the decimal comma.
+    assert resolve_optimizer_language(request_language, 'Разом 12,500 записів, і все.') == (None, 'none')
+    # Russian writing (ы э ъ ё, none of і ї є ґ) stays unbound, as before.
+    assert resolve_optimizer_language(request_language, 'Это было здорово, ещё раз 24.09.2026.') == (None, 'other_language')
+
+
+def test_ukrainian_rules_do_not_run_for_german_or_english() -> None:
+    german = optimize_text('Dinge usw. und т. д. am 3.4.', 'de').text
+    assert 'und so weiter' in german and 'т. д.' in german
+    english = optimize_text('Files, docs etc. and т. д. here.', 'en').text
+    assert 'et cetera' in english and 'т. д.' in english
+    assert optimize_text('5 файлів і т. д.', 'uk').text == "п'ять файлів і так далі."
+
+
 def test_auto_notation_binding_survives_without_contradicting_words() -> None:
     assert resolve_optimizer_language(None, '24.09.2026') == ('de', 'chunk_notation')
     assert resolve_optimizer_language('Auto', 'Am 24.09.2026 um 14:30 Uhr, the deadline.') == ('de', 'chunk_notation')
@@ -216,6 +256,24 @@ def test_number_dense_input_is_bounded_by_the_time_budget() -> None:
     assert outcome.binding_origin == 'timeout'
     assert outcome.text == text and outcome.applied_rules == []
     assert elapsed < 3.0, elapsed
+
+
+def test_times_rule_stays_linear_on_long_digit_runs() -> None:
+    """Genesis3 Bug 1146: the left boundary of the "×" rule. Without it the regex restarts its greedy
+    number at every digit of a long run before a "×" it cannot use (quadratic: about 10 s for these
+    20,000 characters on Optimus, 2 ms with the boundary)."""
+    from omnivoice_tts_server.text_optimizer import notation_prepass
+
+    assert notation_prepass._TIMES_SIGN.source.startswith(r'(?<![\d.,])')
+    text = '1234,' * 4000 + ' ×'
+    started = time.perf_counter()
+    assert js_replace(notation_prepass._TIMES_SIGN, text, lambda match, *_rest: '!') == text
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, elapsed
+    # Real dimensions read as before.
+    assert optimize_tts_text_for_language('Bildschirm 1920×1080.', 'de').text == (
+        'Bildschirm eintausendneunhundertzwanzig mal eintausendachtzig.'
+    )
 
 
 def test_time_budget_raises_timeout_inside_the_block_only() -> None:

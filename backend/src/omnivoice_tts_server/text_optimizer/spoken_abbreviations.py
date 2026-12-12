@@ -84,10 +84,37 @@ SPOKEN_ABBREVIATIONS_EN: tuple[tuple[str, str, str], ...] = (
     ("ext.", "extension", "number"),
 )
 
+# Ukrainian (docs/257 §6). Fixed phrases only: "т. д." is always "так далі", "н. е." always "нашої
+# ери". Not here, for the case or the second reading they carry: "м." (місто, in any case), "вул.",
+# "ст." (стаття, століття, станція), "р." (рік, року, році: uk.py reads it after a year), "с."
+# (село, сторінка), "див." (дивіться or дивись), "т. зв." (так званий, -а, -е, -і), "проф.", "ін."
+# ("та ін." is "та інші" or "та інше"), "тис." (uk.py reads it after a number).
+SPOKEN_ABBREVIATIONS_UK: tuple[tuple[str, str, str], ...] = (
+    ("т. д.", "так далі", "closes"),
+    ("т.д.", "так далі", "closes"),
+    ("т. п.", "тому подібне", "closes"),
+    ("т.п.", "тому подібне", "closes"),
+    ("т. ін.", "таке інше", "closes"),
+    ("т.ін.", "таке інше", "closes"),
+    ("т. ч.", "тому числі", "word"),
+    ("т.ч.", "тому числі", "word"),
+    ("н. е.", "нашої ери", "closes"),
+    ("н.е.", "нашої ери", "closes"),
+    ("напр.", "наприклад", "word"),
+    ("Напр.", "Наприклад", "word"),
+    # "університет ім. Шевченка": the genitive "імені" whatever the case of the noun before it.
+    ("ім.", "імені", "title"),
+)
+
 # The number behind an abbreviation is a word by now, the language layer ran first.
 GERMAN_NUMBER_WORD_SOURCE = (
     r"(?!(?:und|ein)(?![\p{L}]))(?:null|eins|ein|zwei|drei|vier|fünf|sechs|sech|sieben|sieb|acht|neun|zehn|elf|zwölf"
     r"|zwanzig|ßig|zig|hundert|tausend|und)+(?![\p{L}])"
+)
+# The Ukrainian number words as uk.py writes them (stems, so every case form counts).
+UKRAINIAN_NUMBER_WORD_SOURCE = (
+    r"(?<![\p{L}'])(?:(?:нул|од[ин]|дв|три|трь|чотир|п'ят|шіст|шест|сім|сем|вісім|восьм|дев'ят|десят|двадцят|тридцят"
+    r"|сорок|двіст|тисяч|мільйон|мільярд)[\p{L}']*|сто|ста)(?![\p{L}])"
 )
 ENGLISH_NUMBER_WORD_SOURCE = (
     r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen"

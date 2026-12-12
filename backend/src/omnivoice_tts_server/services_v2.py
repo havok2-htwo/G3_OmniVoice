@@ -249,7 +249,7 @@ class QueueService:
     def _drop_upstream_normalize_after_optimization(
         request: SpeechRequest, text_optimization: dict[str, Any] | None
     ) -> SpeechRequest:
-        """Skip omnivoice's own normalize_text once our optimizer rewrote a de/en text.
+        """Skip omnivoice's own normalize_text once our optimizer rewrote a de/en/uk text.
 
         The spoken text is already verbalized, so a second (and for German weaker,
         integer-only) normalisation pass can only hurt. Text the optimizer bound but left
@@ -259,7 +259,7 @@ class QueueService:
         metadata = request.metadata or {}
         if not metadata.get('normalize_text') or not text_optimization:
             return request
-        if text_optimization.get('language') not in {'de', 'en'} or not text_optimization.get('applied_rules'):
+        if text_optimization.get('language') not in {'de', 'en', 'uk'} or not text_optimization.get('applied_rules'):
             return request
         logger.info(
             'normalize_text ignored: text_optimization already verbalized the %s text',

@@ -2,15 +2,16 @@
 
 Fixtures (tests/fixtures/text_optimizer/, generated, never hand-edited):
 
-* golden.json.gz - 3232 unique inputs (the Genesis TTS sweep corpus, every input the TS
-  unit tests pass to the pipeline, and OmniVoice extra cases) x {de, en} x {floor, final}:
+* golden.json.gz - 3476 unique inputs (the Genesis TTS sweep corpus, every input the TS
+  unit tests pass to the pipeline, and OmniVoice extra cases, among them the Ukrainian chat texts
+  of tools/text_optimizer_golden/uk_inputs.json) x {de, en, uk} x {floor, final}:
   optimizeTtsTextForLanguage output + appliedRules, and the full deterministic pipeline
   (buildDeterministicTtsFallback) output + appliedRules + authorization.
-* golden_components.json.gz - per-stage records: Markdown strip (unbound, de, en), stack-frame
-  strip, link reference definitions, URL reduction, postProcessTtsText for de/en/None,
-  language detection and binding.
+* golden_components.json.gz - per-stage records: Markdown strip (unbound, de, en, uk), stack-frame
+  strip, link reference definitions, URL reduction, postProcessTtsText for de/en/uk/None,
+  language detection and binding (UI language de, en, uk and none).
 
-They come from the unmodified TS sources of Genesis3 main 0e1ded39e run under node + tsx.
+They come from the unmodified TS sources of Genesis3 main 49f33c514 run under node + tsx.
 tools/text_optimizer_golden/ regenerates them after a Genesis update (see its README).
 
 A failure prints a per-rule mismatch histogram plus examples, so a port fix can go pass
@@ -63,8 +64,10 @@ def _rule_key(prefix: str, language, expected_rules, got_rules) -> str:
 
 
 def test_golden_record_count(golden) -> None:
-    assert len(golden) == 12928
-    assert {(r['language'], r['stage']) for r in golden} == {('de', 'floor'), ('de', 'final'), ('en', 'floor'), ('en', 'final')}
+    assert len(golden) == 20856
+    assert {(r['language'], r['stage']) for r in golden} == {
+        (language, stage) for language in ('de', 'en', 'uk') for stage in ('floor', 'final')
+    }
 
 
 def test_language_optimizer_matches_ts_golden(golden) -> None:
@@ -116,7 +119,7 @@ def _component_result(record: dict):
 
 
 def test_pipeline_components_match_ts_golden(components) -> None:
-    assert len(components) == 42035
+    assert len(components) == 55635
     failures = []
     for record in components:
         got = _component_result(record)
@@ -126,11 +129,13 @@ def test_pipeline_components_match_ts_golden(components) -> None:
 
 
 def test_floor_and_final_differ_only_in_german(golden) -> None:
-    """The stage is a German-only switch (index.ts ignores it for English)."""
+    """The stage is a German-only switch (index.ts ignores it for English and Ukrainian)."""
     by_key: dict[tuple[str, str], dict[str, str]] = collections.defaultdict(dict)
     for record in golden:
         by_key[(record['input'], record['language'])][record['stage']] = record['output']
     english_diffs = sum(1 for (text, lang), outs in by_key.items() if lang == 'en' and outs['floor'] != outs['final'])
+    ukrainian_diffs = sum(1 for (text, lang), outs in by_key.items() if lang == 'uk' and outs['floor'] != outs['final'])
     german_diffs = sum(1 for (text, lang), outs in by_key.items() if lang == 'de' and outs['floor'] != outs['final'])
     assert english_diffs == 0
+    assert ukrainian_diffs == 0
     assert german_diffs > 0

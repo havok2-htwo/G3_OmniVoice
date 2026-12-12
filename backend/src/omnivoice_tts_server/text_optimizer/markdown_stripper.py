@@ -46,12 +46,15 @@ def is_unspoken_markdown_only(text: str) -> bool:
 def _markdown_words_for(language: Optional[str]) -> Optional[MarkdownSpokenWords]:
     from .de import GERMAN_MARKDOWN_WORDS
     from .en import ENGLISH_MARKDOWN_WORDS
+    from .uk import UKRAINIAN_MARKDOWN_WORDS
 
     normalized = js_trim(language or "").lower()
     if normalized.startswith("de"):
         return GERMAN_MARKDOWN_WORDS
     if normalized.startswith("en"):
         return ENGLISH_MARKDOWN_WORDS
+    if normalized.startswith("uk"):
+        return UKRAINIAN_MARKDOWN_WORDS
     return None
 
 

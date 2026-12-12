@@ -19,7 +19,7 @@ const components: Array<{ fn: string; input: string; language?: string | null; r
 
 const golden: unknown[] = [];
 for (const { input, sources } of inputs) {
-  for (const language of ['de', 'en']) {
+  for (const language of ['de', 'en', 'uk']) {
     for (const stage of ['floor', 'final']) {
       const opt = index.optimizeTtsTextForLanguage(input, language, { stage });
       const pipe = fallback.buildDeterministicTtsFallback({

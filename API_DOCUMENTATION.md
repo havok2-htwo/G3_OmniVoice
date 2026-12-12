@@ -228,10 +228,11 @@ Notes:
   Other languages use num2words (installed with the server) for bare integers only, so
   German decimals, dates and units stay unchanged. Whenever a requirement is missing the
   flag is ignored instead of failing the request.
-  When `text_optimization` rewrote a German or English text (at least one rule
-  applied), `normalize_text` is skipped, because the text is in spoken form at that
+  When `text_optimization` rewrote a German, English or Ukrainian text (at least one
+  rule applied), `normalize_text` is skipped, because the text is in spoken form at that
   point.
-- `text_optimization` turns on spoken-text optimization for German and English (see below).
+- `text_optimization` turns on spoken-text optimization for German, English and Ukrainian
+  (see below).
 
 ### Delivery controls (Ming)
 
@@ -298,7 +299,8 @@ that has only unknown tags left after an engine switch is skipped.
 OmniVoice reads digits, dates, units and symbols poorly. With
 `"text_optimization": "deterministic"` the server rewrites the text into its spoken
 form before sentence splitting. The rules are a port of the Genesis3 deterministic
-TTS pipeline; no LLM is involved:
+TTS pipeline (reference: Genesis3 `main` at `49f33c514`) for German, English and
+Ukrainian; no LLM is involved:
 
 - dates and times (`24.09.2026`, `14:30 Uhr`, `3:30 PM`, `12/24/2026`, ISO stamps),
   durations, ranges (`9-17 Uhr` -> `neun bis siebzehn Uhr`)
@@ -315,6 +317,12 @@ TTS pipeline; no LLM is involved:
 - `!` at a sentence end becomes `.`, quotation marks are dropped, en/em dashes
   become a spaced hyphen pause. These punctuation changes only happen when at least
   one rule fired; a text no rule touches is spoken exactly as sent.
+- Ukrainian: numbers, dates, years, times, money (`грн`, `₴`, `€`, `$`), percent, units
+  and ordinals agree with the preposition before and the noun behind them
+  (`о 14:30` -> `о чотирнадцятій тридцять`, `до 5 000 грн` -> `до п'яти тисяч
+  гривень`, `2 години` -> `дві години`); where the text does not settle case or gender
+  (`1 користувач`, `на 5 поверсі`, `з 10 до 18`) the digits stay for the voice.
+  `т. д.`, `т. п.`, `т. ін.`, `т. ч.`, `н. е.`, `напр.` and `ім.` are written out.
 
 Values:
 
@@ -325,10 +333,16 @@ Values:
 | `"deterministic"` or `true` | deterministic optimization |
 | `"llm"` | reserved for a later LLM rewrite mode; rejected with `422` (also as `metadata.text_optimization`) |
 
-Language: an explicit `de*`/`Deutsch`/`German` or `en*`/`English` uses that rule
-set; any other explicit language (`fr`, `Français`, ...) leaves the text unchanged.
-`Auto` or no language (the OpenAI SDK default) decides from the text:
+Language: an explicit `de*`/`Deutsch`/`German`, `en*`/`English` or
+`uk*`/`ukr`/`Українська`/`Ukrainian` uses that rule set; any other explicit language
+(`fr`, `Français`, `ru`, ...) leaves the text unchanged. `Auto` or no language (the
+OpenAI SDK default) decides from the text:
 
+0. Text written in Ukrainian (more Cyrillic than Latin letters, at least one of
+   `і ї є ґ`, Russian `ы э ъ ё` in no more than the odd word) binds Ukrainian
+   (`binding_origin: text_writing`), also when it carries German notation such as
+   `02.12.2026`; English digit grouping (`12,500`) in it leaves the text unchanged
+   (`none`). Russian text is not Ukrainian writing and falls through to step 1.
 1. Language-specific notation (`14:30 Uhr`, `24.09.2026`, `29,90 €`, `3:30 PM`, month
    names, ...) binds German or English (`binding_origin: chunk_notation`), unless the
    text's frequent function words belong to another language or the text is mostly in
@@ -793,12 +807,13 @@ Response:
 
 `binding_origin` is one of:
 
-- `request`: explicit de/en request language
+- `request`: explicit de/en/uk request language
+- `text_writing`: bound to Ukrainian from the text's writing (`Auto` / no language)
 - `chunk_notation`: bound from German/English notation (`Auto` / no language)
 - `text_words`: bound from German/English function words (`Auto` / no language)
 - `none`: nothing bound, text unchanged
 - `other_language`: `Auto` text written in another language or script, unchanged
-- `unsupported_language`: explicit non-de/en language, unchanged
+- `unsupported_language`: explicit non-de/en/uk language, unchanged
 - `timeout`: the rule passes exceeded their 5 s budget, the raw text is spoken
 - `error`: a rule raised, the raw text is spoken (the job's `text_optimization`
   also carries `error`)

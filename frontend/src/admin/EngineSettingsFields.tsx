@@ -126,11 +126,11 @@ const FIELDS: Partial<Record<SettingKey, FieldDef>> = {
   text_optimization_default: {
     kind: "select",
     label: "Text optimization (default)",
-    help: "Default for API requests without their own text_optimization field. 'deterministic' writes out dates, numbers, units, URLs and Markdown for German and English. It acts only when the request says de/en or the text is detected as German or English (spelling or typical words); other languages stay unchanged. Benchmarks, WER and finetuning always run without it.",
+    help: "Default for API requests without their own text_optimization field. 'deterministic' writes out dates, numbers, units, URLs and Markdown for German, English and Ukrainian. It acts only when the request says de/en/uk or the text is detected as one of them (Ukrainian letters, German/English spelling or typical words); other languages stay unchanged. Benchmarks, WER and finetuning always run without it.",
     fallback: "off",
     options: [
       { value: "off", label: "off" },
-      { value: "deterministic", label: "deterministic (de/en)" },
+      { value: "deterministic", label: "deterministic (de/en/uk)" },
     ],
   },
   sentence_chunking: { kind: "toggle", label: "Sentence chunking", help: "Splits long texts into sentences. Streams become audible sooner and sentences can be batched.", fallback: true },

@@ -14,17 +14,20 @@ let seq = 0;
 let calls: Call[] = [];
 let assertions: Assertion[] = [];
 
+// A BigInt argument (integerToUkrainianWords) is recorded as {"__bigint": "<digits>"}.
+const bigintAsJson = (_k: string, v: unknown) => (typeof v === 'bigint' ? { __bigint: v.toString() } : v);
+
 function plain(value: unknown): unknown {
   // JSON-clone; undefined inside objects drops (as JSON.stringify does), a top-level undefined is null.
   if (value === undefined) return null;
-  return JSON.parse(JSON.stringify(value));
+  return JSON.parse(JSON.stringify(value, bigintAsJson));
 }
 
 function serializable(value: unknown): boolean {
   try {
     const seen = JSON.stringify(value, (_k, v) => {
-      if (typeof v === 'function' || v instanceof RegExp || typeof v === 'bigint' || v instanceof Set || v instanceof Map) throw new Error('x');
-      return v;
+      if (typeof v === 'function' || v instanceof RegExp || v instanceof Set || v instanceof Map) throw new Error('x');
+      return bigintAsJson(_k, v);
     });
     return seen !== undefined || value === undefined;
   } catch {
@@ -162,3 +165,6 @@ for (const dir of testDirs) {
 
 writeFileSync(outPath, JSON.stringify({ assertions: outAssertions, calls: outCalls }));
 console.log(`tests passed ${passedTests}, failed ${failedTests}; assertions linked ${linked}, unlinked ${unlinked}; calls ${outCalls.length}`);
+// The language detector a binding test loads (MediaPipe, answerLanguageDetector.ts) keeps a timer
+// alive; without an explicit exit the recorder never ends.
+process.exit(0);

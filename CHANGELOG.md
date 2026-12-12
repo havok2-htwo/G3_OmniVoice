@@ -4,6 +4,37 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - text optimizer speaks Ukrainian (Genesis3 main 49f33c514)
+
+- The deterministic text optimizer follows Genesis3 `main` at `49f33c514` (2026-12-08), which adds Ukrainian as the
+  third language (Genesis docs/257). New module `text_optimizer/uk.py`, a 1:1 port of `uk.ts` (rule names, order and
+  patterns as in TS): numbers, decimal commas, spaced and dotted thousands, signs, dates (`02.12.2026`, ISO,
+  `2 грудня 2026 р.`, ranges), years with `рік`/`року`/`році`/`р.`, clock times (`о 14:30` -> `о чотирнадцятій
+  тридцять`), hours with `ранку`/`вечора`/`ночі`, hryvnia, euro and dollar with kopecks and cents, `тис.`/`млн`/
+  `млрд`, percent, units, ordinals with a written ending (`5-й`, `21-го`, `1990-х`), phone numbers, versions and list
+  markers (`Перше:`). Case and gender come only from what the text settles (the preposition before, the noun
+  behind); everything else stays in digits for the voice.
+- The shared stages know Ukrainian too: the post-processor writes `т. д.`, `т. п.`, `т. ін.`, `т. ч.`, `н. е.`,
+  `напр.` and `ім.` out and speaks dot names with `крапка`; the Markdown words of task items and status marks are
+  Ukrainian; the binding takes a Ukrainian UI language (`resolve_tts_language_binding(text, 'uk')`) when the text is
+  written in Ukrainian (`text_orthography`: more Cyrillic than Latin letters, one of `і ї є ґ`, Russian `ы э ъ ё`
+  in no more than the odd word) and refuses English digit grouping (`12,500`).
+- Requests: `uk`, `uk-UA`, `ukr`, `Ukrainian`, `Ukrainisch` and `Українська` (the UI label) bind the Ukrainian rules
+  (`binding_origin: request`). `Auto` / no language binds Ukrainian when the text is written in Ukrainian
+  (`binding_origin: text_writing`), before the notation vote that would read `02.12.2026` as German; Russian text
+  stays unchanged as before. Once Ukrainian was verbalized, `metadata.normalize_text` is skipped as for de/en.
+- Bug 1146 (Genesis `ce06e1c4e`): the `×` rule of the notation prepass has a left boundary and no longer runs
+  quadratic on long digit runs (20,000 characters before a lone `×`: about 10 s before, 2 ms now).
+- Parity, against outputs of the unmodified TS code: 20856/20856 golden records (3476 inputs x de/en/uk x
+  floor/final), 55635/55635 component records, 2095 replayed assertions and 5823 call results of the TS unit tests
+  (now with `tts-language-optimizer-uk`). Before the port, 4304 golden records, 3121 component records, 167
+  assertions and 177 calls differed (all Ukrainian; German and English matched already).
+- Golden harness: `gen_golden.mts` runs de/en/uk, the components cover `uk`, the corpus keeps every previous input
+  and adds the Ukrainian chat texts of `uk_inputs.json` (dates, money, units, times, lists, tables, code blocks,
+  abbreviations, Cyrillic with Latin). The recorder records BigInt arguments, runs from the Genesis3 folder (a guard
+  test reads `src/` relative to the cwd) and exits explicitly (the language detector a binding test loads keeps a
+  timer alive).
+
 ### Changed - text optimizer synced with Genesis3 main 0e1ded39e
 
 - The deterministic text optimizer (`text_optimizer/`) follows Genesis3 again. The port was made against Genesis3

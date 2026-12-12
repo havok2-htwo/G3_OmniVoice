@@ -24,6 +24,9 @@ FUNCS = {
     'src/utils/ttsLanguageOptimizer/textOrthography.ts': ['textOrthographyAllowsLanguage'],
     'src/utils/ttsLanguageOptimizer/de.ts': ['joinGermanSpacedThousands', 'optimizeGermanTtsText'],
     'src/utils/ttsLanguageOptimizer/en.ts': ['optimizeEnglishTtsText'],
+    'src/utils/ttsLanguageOptimizer/uk.ts': [
+        'optimizeUkrainianTtsText', 'integerToUkrainianWords', 'ordinalToUkrainianWords', 'spellUkrainianDigits',
+    ],
     'src/utils/ttsLanguageOptimizer/notationPrepass.ts': ['isSlashDayMonth'],
     'src/utils/ttsTextPostProcessor.ts': ['postProcessTtsText'],
     'src/runtime/ttsDeterministicFallback.ts': ['buildDeterministicTtsFallback'],

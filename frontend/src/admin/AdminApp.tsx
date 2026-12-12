@@ -227,7 +227,7 @@ const ADMIN_HELP = {
   mingReferenceMode: "Ming: how the clone voice is used. full = reference audio + transcript + speaker embedding (normal cloning). speaker only = only the speaker embedding, so the reference's delivery does not override the instruction. auto = speaker only as soon as emotion, rate, pitch or volume is set, otherwise full.",
   mingTags: "Ming: inserts a sound tag at the cursor. Tags are not read aloud; an engine without the tag removes it.",
   quickSeed: "Seed for more reproducible runs. Leave empty for random output.",
-  quickTextOptimization: "Text optimization for this run: dates, times, numbers, units, URLs and Markdown are written out for German and English. Default = server setting. Preview shows the spoken text without synthesis (with 'off' the original text). With language Auto, German or English is detected from the spelling (24.09.2026, 14:30 Uhr, 3:30 PM) or typical words; other languages stay unchanged.",
+  quickTextOptimization: "Text optimization for this run: dates, times, numbers, units, URLs and Markdown are written out for German, English and Ukrainian. Default = server setting. Preview shows the spoken text without synthesis (with 'off' the original text). With language Auto, Ukrainian is detected from its letters, German or English from the spelling (24.09.2026, 14:30 Uhr, 3:30 PM) or typical words; other languages stay unchanged.",
   refreshVllmModels: "Reads the model list from the configured vLLM server again.",
   refreshRuntimeDevices: "Reads the CPU and CUDA devices again.",
   voiceName: "Name of the saved clone voice in the voice catalog.",

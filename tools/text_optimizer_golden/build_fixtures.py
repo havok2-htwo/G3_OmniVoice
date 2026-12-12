@@ -9,8 +9,10 @@ Step 2 (after gen_golden.mts):
   writes the three gzipped fixtures into backend/tests/fixtures/text_optimizer/.
 
 Corpus: every input of the previous golden (so no case is ever dropped), the Genesis TTS sweep
-corpus, and the inputs the ported TS unit tests pass to the pipeline. The day.month generator test
-crosses ~5000 contexts; every 25th of them (sorted) keeps the shapes at a fraction of the size.
+corpus, the inputs the ported TS unit tests pass to the pipeline, and the Ukrainian chat texts of
+uk_inputs.json (docs/257 examples and typical answers: dates, money, units, times, lists, tables,
+code blocks, abbreviations, Cyrillic with Latin). The day.month generator test crosses ~5000
+contexts; every 25th of them (sorted) keeps the shapes at a fraction of the size.
 """
 
 from __future__ import annotations
@@ -22,6 +24,9 @@ import sys
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parents[2] / 'backend' / 'tests' / 'fixtures' / 'text_optimizer'
+UK_INPUTS = Path(__file__).resolve().parent / 'uk_inputs.json'
+# The bound languages of the golden and of the language-specific components (gen_golden.mts).
+LANGUAGES = ('de', 'en', 'uk')
 GENERATOR_FILE = 'tts-language-optimizer/dateless-day-month-or-number.test.ts'
 # Their inputs reach the golden corpus; their calls would only repeat it in the unit-case replay.
 CALLS_LEFT_TO_THE_GOLDEN = {GENERATOR_FILE, 'tts-language-optimizer/sweep-corpus-ratchet.test.ts'}
@@ -51,6 +56,9 @@ def build_corpus(work: Path, genesis: Path) -> None:
         for case in json.loads(Path(path).read_text(encoding='utf-8')):
             add(case['text'], {'origin': 'sweep', 'ref': case['id'], 'lang': case['lang']})
 
+    for case in json.loads(UK_INPUTS.read_text(encoding='utf-8')):
+        add(case['text'], {'origin': 'omnivoice_extra', 'ref': case['ref'], 'lang': 'uk'})
+
     generated = {}
     for call in raw['calls']:
         fn, args = call['fn'], call['args']
@@ -58,6 +66,8 @@ def build_corpus(work: Path, genesis: Path) -> None:
             text, lang = args[0].get('sourceText'), args[0].get('sourceLanguage') or ''
         elif fn in ('optimizeTtsTextForLanguage', 'postProcessTtsText', 'stripMarkdownForTts') and args:
             text, lang = args[0], args[1] if len(args) > 1 and isinstance(args[1], str) else ''
+        elif fn == 'optimizeUkrainianTtsText' and args:
+            text, lang = args[0], 'uk'
         else:
             continue
         source = {'origin': 'unit_test', 'ref': f"{call['file']}#{fn}", 'lang': lang}
@@ -92,11 +102,11 @@ def build_corpus(work: Path, genesis: Path) -> None:
         for fn in ('stripMarkdownForTts', 'stripStackTraceFramesForTts', 'stripLinkReferenceDefinitionsForTts',
                    'reduceReferenceUrlsToSpokenDomainForTts', 'detectHintLanguageFromText'):
             comp(fn, text)
-        for language in ('de', 'en'):
+        for language in LANGUAGES:
             comp('stripMarkdownForTts', text, language)
-        for language in ('de', 'en', ''):
+        for language in (*LANGUAGES, ''):
             comp('resolveTtsLanguageBinding', text, language)
-        for language in ('de', 'en', None):
+        for language in (*LANGUAGES, None):
             comp('postProcessTtsText', text, language)
     (work / 'components.json').write_text(json.dumps(components, ensure_ascii=False), encoding='utf-8')
     print(f'inputs {len(corpus)}, components {len(components)}')

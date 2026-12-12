@@ -106,18 +106,19 @@ Useful notes:
   Other languages use num2words (installed with the server) for bare integers only, so
   German decimals, dates and units stay unchanged. Whenever a requirement is missing the
   flag is ignored instead of failing the request.
-  When `text_optimization` rewrote a German or English text (at least one rule
-  applied), `normalize_text` is skipped, because the text is in spoken form at that
+  When `text_optimization` rewrote a German, English or Ukrainian text (at least one
+  rule applied), `normalize_text` is skipped, because the text is in spoken form at that
   point.
 - `text_optimization`: `"deterministic"` (or `true`) rewrites the text into its spoken
-  form for German/English before sentence splitting: dates, times, numbers, currency,
-  units, phone numbers, URLs (domain only), Markdown, emoji, abbreviations, acronyms.
-  `"off"` (or `false`) keeps today's behaviour. Omitted means the admin default
+  form for German/English/Ukrainian before sentence splitting: dates, times, numbers,
+  currency, units, phone numbers, URLs (domain only), Markdown, emoji, abbreviations,
+  acronyms. `"off"` (or `false`) keeps today's behaviour. Omitted means the admin default
   `text_optimization_default` (default `off`) for public requests and always `off`
   for benchmark, WER and finetune jobs. `"llm"` is reserved (`422`, also as
-  `metadata.text_optimization`). `Auto` / no language binds de/en from the text's
-  notation or its German/English function words; text in other languages (also with
-  `24.09.2026`-style dates) and explicit other languages are left unchanged.
+  `metadata.text_optimization`). `Auto` / no language binds Ukrainian from the text's
+  writing and de/en from the text's notation or its German/English function words;
+  text in other languages (also with `24.09.2026`-style dates) and explicit other
+  languages are left unchanged.
   `input`, `ref_text`, `instructions` and inline tags like `[laughter]` are never
   rewritten. OpenAI SDKs pass it via `extra_body` or `metadata.text_optimization`.
   Details: `API_DOCUMENTATION.md`, section "Text optimization".

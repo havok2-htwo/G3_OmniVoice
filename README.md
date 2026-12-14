@@ -345,4 +345,4 @@ services running; details in `docs/perf-experiments-2026-10-16.md`):
 - The public API (synthesis, jobs, job audio, model/voice listings, capabilities) stays open until at least one client API key exists. Once keys exist, callers send `Authorization: Bearer <key>` or `X-API-Key: <key>`; the logged-in admin UI needs no key. An unreadable key store makes these routes answer 503 instead of opening them.
 - Admin endpoints use the browser login session from `/api/admin/auth/login`.
 - On OmniVoice, streaming is simulated PCM chunking after sentence/batch generation because OmniVoice does not expose an official native streaming hook. Ming, Audio8 and Phonon stream natively.
-- Non-streaming output can be downloaded as WAV, MP3 or Ogg/Opus (96 kbit/s).
+- Non-streaming output can be downloaded as WAV, MP3 or Ogg/Opus (64, 96 or 128 kbit/s, default 96).

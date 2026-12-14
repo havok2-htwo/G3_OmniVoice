@@ -90,8 +90,9 @@ Useful notes:
   On Ming it is the free-form delivery instruction (see "Ming delivery controls").
 - `ref_audio` is reserved for direct clone integrations; saved voice profiles are the normal UI/API path.
 - `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
-  at 96 kbit/s (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
-  Unknown values still return WAV.
+  (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
+  `opus_bitrate` picks its rate in kbit/s: `64`, `96` (default) or `128`; other values give `422`.
+  Unknown formats still return WAV.
 - Streaming uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for that request.
   Besides the settings keys, three omnivoice >= 0.2 options are accepted here and only
@@ -449,7 +450,7 @@ Completed public jobs can also be downloaded with:
 
 ```http
 GET /v1/jobs/{job_id}/audio?format=mp3
-GET /v1/jobs/{job_id}/audio?format=opus
+GET /v1/jobs/{job_id}/audio?format=opus&opus_bitrate=64
 ```
 
 Finished audio stays in memory up to `max_retained_audio_mb` (default 256 MB,
@@ -739,7 +740,7 @@ DELETE /api/admin/jobs/{job_id}
 ```
 
 `DELETE` cancels active/queued jobs or removes completed jobs from memory.
-`/audio` returns completed WAV bytes by default, MP3 with `?format=mp3` or Ogg/Opus with `?format=opus`.
+`/audio` returns completed WAV bytes by default, MP3 with `?format=mp3` or Ogg/Opus with `?format=opus` (`&opus_bitrate=64|96|128`, default 96).
 
 ### Voice Library
 

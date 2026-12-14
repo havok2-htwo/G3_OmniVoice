@@ -18,7 +18,14 @@ from pydantic import BaseModel
 
 from ..audio8.variants import AUDIO8_VARIANTS
 from ..audio8.voice_cache import remove_voice, voice_cache_folder
-from ..audio_export import mp3_export_available, opus_export_available, wav_to_mp3, wav_to_opus
+from ..audio_export import (
+    OPUS_BITRATES_KBPS,
+    OPUS_DEFAULT_KBPS,
+    mp3_export_available,
+    opus_export_available,
+    wav_to_mp3,
+    wav_to_opus,
+)
 from ..config import AUDIO8_SETTINGS_FIELDS, save_runtime_settings
 from ..engines import (
     MING_REPO_ID,
@@ -215,11 +222,21 @@ def _audio_response(
     source_media_type: str | None,
     requested_format: str | None,
     filename_stem: str,
+    opus_bitrate: int | None = None,
 ) -> Response:
     wanted = _wanted_export(requested_format)
+    if opus_bitrate is not None and opus_bitrate not in OPUS_BITRATES_KBPS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f'opus_bitrate must be one of {list(OPUS_BITRATES_KBPS)}',
+        )
     if wanted:
         try:
-            encoded = wav_to_mp3(audio) if wanted == 'mp3' else wav_to_opus(audio)
+            encoded = (
+                wav_to_mp3(audio)
+                if wanted == 'mp3'
+                else wav_to_opus(audio, bitrate_kbps=opus_bitrate or OPUS_DEFAULT_KBPS)
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
         return Response(
@@ -234,7 +251,9 @@ def _audio_response(
     )
 
 
-def _completed_job_audio_response(request: Request, job_id: str, requested_format: str | None) -> Response:
+def _completed_job_audio_response(
+    request: Request, job_id: str, requested_format: str | None, opus_bitrate: int | None = None
+) -> Response:
     job = request.app.state.store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Job not found')
@@ -251,6 +270,7 @@ def _completed_job_audio_response(request: Request, job_id: str, requested_forma
         source_media_type=job.content_type or 'audio/wav',
         requested_format=requested_format,
         filename_stem=job.job_id,
+        opus_bitrate=opus_bitrate,
     )
 
 
@@ -1538,8 +1558,10 @@ async def admin_job_detail(request: Request, job_id: str) -> JobDetailResponse:
 
 
 @admin.get('/jobs/{job_id}/audio')
-async def admin_job_audio(request: Request, job_id: str, format: str | None = None) -> Response:
-    return _completed_job_audio_response(request, job_id, format)
+async def admin_job_audio(
+    request: Request, job_id: str, format: str | None = None, opus_bitrate: int | None = None
+) -> Response:
+    return _completed_job_audio_response(request, job_id, format, opus_bitrate)
 
 
 @admin.delete('/jobs/{job_id}')
@@ -1931,9 +1953,13 @@ async def _optimize_text_preview(request: Request, payload: TextOptimizeRequest)
 
 @router.get('/v1/jobs/{job_id}/audio')
 async def public_job_audio(
-    request: Request, job_id: str, format: str | None = None, _: str | None = Depends(authorize_api_key)
+    request: Request,
+    job_id: str,
+    format: str | None = None,
+    opus_bitrate: int | None = None,
+    _: str | None = Depends(authorize_api_key),
 ) -> Response:
-    response = _completed_job_audio_response(request, job_id, format)
+    response = _completed_job_audio_response(request, job_id, format, opus_bitrate)
     response.headers.update(_text_optimization_headers(request.app.state.store.jobs.get(job_id)))
     return response
 
@@ -2042,6 +2068,7 @@ async def speech(request: Request, payload: SpeechRequest, api_key_id: str | Non
         source_media_type=finished.content_type or 'audio/wav',
         requested_format=payload.response_format,
         filename_stem=finished.job_id,
+        opus_bitrate=payload.opus_bitrate,
     )
     response.headers.update(_text_optimization_headers(finished))
     return response

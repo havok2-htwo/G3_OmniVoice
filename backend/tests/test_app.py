@@ -337,13 +337,21 @@ def test_speech_can_return_mp3(monkeypatch) -> None:
 
 
 def test_speech_can_return_opus(monkeypatch) -> None:
-    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes: b'OggSmock-opus')
+    rates = []
+    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes, bitrate_kbps: rates.append(bitrate_kbps) or b'OggSmock-opus')
     client = make_client()
     response = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus'})
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('audio/ogg')
     assert response.headers['content-disposition'].endswith('.opus"')
     assert response.content == b'OggSmock-opus'
+    for rate in (64, 128):
+        picked = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus', 'opus_bitrate': rate})
+        assert picked.status_code == 200
+    assert rates == [96, 64, 128]
+
+    refused = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus', 'opus_bitrate': 80})
+    assert refused.status_code == 422
 
 
 def test_wav_to_opus_writes_ogg_opus_at_96k() -> None:
@@ -365,11 +373,17 @@ def test_wav_to_opus_writes_ogg_opus_at_96k() -> None:
                                   + 4000 * math.sin(i * 2 * math.pi * 1100 / 24000)))
             for i in range(48000)
         ))
-    encoded = wav_to_opus(buffer.getvalue())
-    assert encoded[:4] == b'OggS'
-    assert b'OpusHead' in encoded[:200]
+    sizes = {}
+    for rate in (64, 96, 128):
+        encoded = wav_to_opus(buffer.getvalue(), bitrate_kbps=rate)
+        assert encoded[:4] == b'OggS'
+        assert b'OpusHead' in encoded[:200]
+        sizes[rate] = len(encoded)
     # Two seconds at 96 kbit/s are about 24 KB; far from the 96 KB of the PCM input.
-    assert 5_000 < len(encoded) < 60_000
+    assert 5_000 < sizes[96] < 60_000
+    assert sizes[64] < sizes[96] < sizes[128]
+    with pytest.raises(ValueError):
+        wav_to_opus(buffer.getvalue(), bitrate_kbps=80)
 
 
 def test_openai_compat_listings_match_open_webui_shapes() -> None:
@@ -447,11 +461,16 @@ def test_completed_job_audio_can_be_downloaded_as_mp3(monkeypatch) -> None:
     assert public_audio.headers['content-type'].startswith('audio/mpeg')
     assert public_audio.content == b'ID3job-mp3'
 
-    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes: b'OggSjob-opus')
+    rates = []
+    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes, bitrate_kbps: rates.append(bitrate_kbps) or b'OggSjob-opus')
     opus_audio = client.get(f'/v1/jobs/{job_id}/audio?format=opus')
     assert opus_audio.status_code == 200
     assert opus_audio.headers['content-type'].startswith('audio/ogg')
     assert opus_audio.content == b'OggSjob-opus'
+    assert client.get(f'/v1/jobs/{job_id}/audio?format=opus&opus_bitrate=64').status_code == 200
+    assert client.get(f'/api/admin/jobs/{job_id}/audio?format=opus&opus_bitrate=128', headers=auth_headers()).status_code == 200
+    assert rates == [96, 64, 128]
+    assert client.get(f'/v1/jobs/{job_id}/audio?format=opus&opus_bitrate=80').status_code == 422
 
 
 def test_sentence_chunks_are_reserved_as_real_batches() -> None:

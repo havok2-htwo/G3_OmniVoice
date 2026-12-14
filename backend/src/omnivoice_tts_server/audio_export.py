@@ -4,8 +4,9 @@ import functools
 import shutil
 import subprocess
 
-# Ogg/Opus bitrate for response_format "opus": transparent for speech, about half of the MP3 export.
-OPUS_BITRATE = '96k'
+# Ogg/Opus bitrates (kbit/s) a request may pick with opus_bitrate; 96 when it picks none.
+OPUS_BITRATES_KBPS = (64, 96, 128)
+OPUS_DEFAULT_KBPS = 96
 
 
 def _ffmpeg_executable() -> str | None:
@@ -75,13 +76,15 @@ def wav_to_mp3(wav_bytes: bytes, *, bitrate: str = '192k', timeout_seconds: int 
     )
 
 
-def wav_to_opus(wav_bytes: bytes, *, bitrate: str = OPUS_BITRATE, timeout_seconds: int = 120) -> bytes:
+def wav_to_opus(wav_bytes: bytes, *, bitrate_kbps: int = OPUS_DEFAULT_KBPS, timeout_seconds: int = 120) -> bytes:
     """Ogg/Opus (RFC 7845), as OpenAI's response_format "opus" delivers it."""
+    if bitrate_kbps not in OPUS_BITRATES_KBPS:
+        raise ValueError(f'opus_bitrate must be one of {list(OPUS_BITRATES_KBPS)}')
     if not opus_export_available():
         raise RuntimeError('Opus export requires an ffmpeg build with the libopus encoder.')
     return _encode(
         wav_bytes,
         label='Opus',
-        codec_args=['-codec:a', 'libopus', '-b:a', bitrate, '-f', 'ogg'],
+        codec_args=['-codec:a', 'libopus', '-b:a', f'{bitrate_kbps}k', '-f', 'ogg'],
         timeout_seconds=timeout_seconds,
     )

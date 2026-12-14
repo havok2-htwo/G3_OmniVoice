@@ -4,6 +4,11 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - Opus bitrate per request
+
+- `opus_bitrate` (kbit/s: `64`, `96`, `128`) picks the Ogg/Opus rate: as a field of `/v1/audio/speech` and as a query
+  parameter of the job audio routes. Without it Opus stays at 96 kbit/s; other values are refused with `422`.
+
 ### Added - Opus output
 
 - `response_format: "opus"` on `/v1/audio/speech` and `?format=opus` on the job audio routes return Ogg/Opus at

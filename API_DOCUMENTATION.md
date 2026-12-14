@@ -212,8 +212,9 @@ Notes:
 - `emotion`, `speaking_rate`, `pitch`, `volume` and `reference_mode` are Ming delivery
   controls for cloned voices (see below). Other engines ignore them.
 - `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
-  at 96 kbit/s (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
-  Unknown values still return WAV.
+  (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
+  `opus_bitrate` picks its rate in kbit/s: `64`, `96` (default) or `128`; other values give `422`.
+  Unknown formats still return WAV.
 - Streaming still uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for one request.
   Besides the settings keys, three omnivoice >= 0.2 options are accepted here and only
@@ -1383,7 +1384,7 @@ Purpose:
 Query params:
 
 - `format=mp3`: returns `audio/mpeg`
-- `format=opus`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s)
+- `format=opus`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s; `opus_bitrate=64|96|128` picks the rate)
 - omitted or any other value: returns `audio/wav`
 
 Notes:

@@ -211,8 +211,10 @@ Notes:
   On Ming it is the free-form delivery instruction (see "Delivery controls (Ming)").
 - `emotion`, `speaking_rate`, `pitch`, `volume` and `reference_mode` are Ming delivery
   controls for cloned voices (see below). Other engines ignore them.
-- `response_format` accepts `wav` and `mp3` for non-streaming audio responses.
-- Streaming still uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3.
+- `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
+  at 96 kbit/s (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
+  Unknown values still return WAV.
+- Streaming still uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for one request.
   Besides the settings keys, three omnivoice >= 0.2 options are accepted here and only
   forwarded when set: `pad_duration` and `fade_duration` (seconds of silence padding and
@@ -558,7 +560,7 @@ Response shape:
   "voice_profiles": true,
   "streaming": "native",
   "languages": ["Auto", "Deutsch", "English", "Français", "Español", "中文", "日本語", "한국어"],
-  "response_formats": ["wav", "mp3", "pcm"],
+  "response_formats": ["wav", "mp3", "opus", "pcm"],
   "options": {
     "speed": false, "seed": true, "language": true, "instructions": true, "emotion": true,
     "speaking_rate": true, "pitch": true, "volume": true, "reference_mode": true
@@ -575,7 +577,7 @@ Response shape:
 | `voice_cloning`, `voice_profiles` | the engine clones a reference voice; saved voice profiles work (`false` on Phonon: a profile voice is a `404` on `/v1/audio/speech`) |
 | `streaming` | `native` sends audio as the engine produces it, `sentence` renders a whole sentence and then slices it |
 | `languages` | labels the engine has a language for; Phonon lists its one `phonon_lang` |
-| `response_formats` | `pcm` is the stream format, a non-streaming `pcm` request gets WAV; `mp3` is left out without ffmpeg |
+| `response_formats` | `pcm` is the stream format, a non-streaming `pcm` request gets WAV; `mp3` is left out without ffmpeg, `opus` without an ffmpeg that has the `libopus` encoder |
 | `options` | request fields the engine reads; the others are accepted and ignored |
 
 | Option | `omnivoice` | `ming` | `phonon` | `audio8_*` |
@@ -728,6 +730,7 @@ Behavior:
 
 - `stream=false` with `response_format="wav"`: returns `audio/wav`
 - `stream=false` with `response_format="mp3"`: returns `audio/mpeg`
+- `stream=false` with `response_format="opus"`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s)
 - `stream=true`: returns raw `audio/pcm` chunks
 - streaming PCM is mono, signed 16-bit little-endian. It is 24 kHz on OmniVoice, Ming and Phonon (Ming resamples its
   44.1 kHz output per stream), but 44.1 kHz on the Audio8 engines by default: the stream has no header, so read
@@ -1380,6 +1383,7 @@ Purpose:
 Query params:
 
 - `format=mp3`: returns `audio/mpeg`
+- `format=opus`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s)
 - omitted or any other value: returns `audio/wav`
 
 Notes:
@@ -1399,7 +1403,7 @@ Notes:
 Purpose:
 
 - public compatibility route for downloading completed public job audio
-- supports the same `format=mp3` query param as the admin job audio route
+- supports the same `format=mp3` / `format=opus` query param as the admin job audio route
 - same retention rules and `404` / `410` responses as the admin job audio route
 
 ### `DELETE /api/admin/jobs/{job_id}`
@@ -1655,7 +1659,7 @@ Purpose:
 - `VoiceDesign` calls `model.generate(..., instruct=[...])`.
 - `Base` clone mode calls `model.generate(..., voice_clone_prompt=[...])`.
 - Saved clone voices require explicit consent and `ref_text`.
-- Non-streaming output can be returned as WAV or MP3.
+- Non-streaming output can be returned as WAV, MP3 or Ogg/Opus (96 kbit/s, needs `libopus` in ffmpeg).
 - MP3 export uses FFmpeg. The app first checks `ffmpeg` on `PATH`, then falls back to the bundled `imageio-ffmpeg` package.
 - OmniVoice streaming is simulated by emitting PCM chunks after sentence/batch completion; Ming, Audio8 and
   Phonon stream natively (each chunk is sent the moment it is generated).

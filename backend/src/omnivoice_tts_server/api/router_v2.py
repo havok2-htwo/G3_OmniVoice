@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from ..audio8.variants import AUDIO8_VARIANTS
 from ..audio8.voice_cache import remove_voice, voice_cache_folder
-from ..audio_export import mp3_export_available, wav_to_mp3
+from ..audio_export import mp3_export_available, opus_export_available, wav_to_mp3, wav_to_opus
 from ..config import AUDIO8_SETTINGS_FIELDS, save_runtime_settings
 from ..engines import (
     MING_REPO_ID,
@@ -204,8 +204,9 @@ MODEL_DOWNLOAD_META = {
 }
 
 
-def _wants_mp3(value: str | None) -> bool:
-    return (value or '').strip().lower() == 'mp3'
+def _wanted_export(value: str | None) -> str | None:
+    wanted = (value or '').strip().lower()
+    return wanted if wanted in ('mp3', 'opus') else None
 
 
 def _audio_response(
@@ -215,15 +216,16 @@ def _audio_response(
     requested_format: str | None,
     filename_stem: str,
 ) -> Response:
-    if _wants_mp3(requested_format):
+    wanted = _wanted_export(requested_format)
+    if wanted:
         try:
-            mp3 = wav_to_mp3(audio)
+            encoded = wav_to_mp3(audio) if wanted == 'mp3' else wav_to_opus(audio)
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
         return Response(
-            content=mp3,
-            media_type='audio/mpeg',
-            headers={'Content-Disposition': f'attachment; filename="{filename_stem}.mp3"'},
+            content=encoded,
+            media_type='audio/mpeg' if wanted == 'mp3' else 'audio/ogg',
+            headers={'Content-Disposition': f'attachment; filename="{filename_stem}.{wanted}"'},
         )
     return Response(
         content=audio,
@@ -1831,7 +1833,12 @@ def _capabilities(request: Request) -> CapabilitiesResponse:
         voice_profiles=spec.uses_voice_profiles,
         streaming='native' if spec.native_streaming else 'sentence',
         languages=_engine_languages(settings, backend),
-        response_formats=['wav', 'mp3', 'pcm'] if mp3_export_available() else ['wav', 'pcm'],
+        response_formats=[
+            'wav',
+            *(['mp3'] if mp3_export_available() else []),
+            *(['opus'] if opus_export_available() else []),
+            'pcm',
+        ],
         options=CapabilityOptions(**options),
         option_notes=dict(spec.option_notes),
     )

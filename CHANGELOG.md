@@ -4,6 +4,12 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - Opus output
+
+- `response_format: "opus"` on `/v1/audio/speech` and `?format=opus` on the job audio routes return Ogg/Opus at
+  96 kbit/s (`audio/ogg`, `.opus`), the format OpenAI clients know as `opus` (the MP3 export runs at 192 kbit/s). ffmpeg encodes it with `libopus`; `/api/v1/capabilities` lists `opus` only when that
+  encoder is there. Before, `opus` (like any unknown value) silently returned WAV.
+
 ### Added - text optimizer speaks Ukrainian (Genesis3 main 49f33c514)
 
 - The deterministic text optimizer follows Genesis3 `main` at `49f33c514` (2026-12-08), which adds Ukrainian as the

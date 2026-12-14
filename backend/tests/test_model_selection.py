@@ -1162,6 +1162,9 @@ def test_response_formats_follow_the_mp3_encoder(monkeypatch) -> None:
     client = make_client()
     try:
         monkeypatch.setattr(router_v2, 'mp3_export_available', lambda: True)
+        monkeypatch.setattr(router_v2, 'opus_export_available', lambda: True)
+        assert _capabilities_of(client)['response_formats'] == ['wav', 'mp3', 'opus', 'pcm']
+        monkeypatch.setattr(router_v2, 'opus_export_available', lambda: False)
         assert _capabilities_of(client)['response_formats'] == ['wav', 'mp3', 'pcm']
         monkeypatch.setattr(router_v2, 'mp3_export_available', lambda: False)
         assert _capabilities_of(client)['response_formats'] == ['wav', 'pcm']

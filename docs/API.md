@@ -89,8 +89,10 @@ Useful notes:
 - `instructions` is used by `VoiceDesign`; unsupported instruction words are rejected by OmniVoice.
   On Ming it is the free-form delivery instruction (see "Ming delivery controls").
 - `ref_audio` is reserved for direct clone integrations; saved voice profiles are the normal UI/API path.
-- `response_format` accepts `wav` and `mp3` for non-streaming audio responses.
-- Streaming uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3.
+- `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
+  at 96 kbit/s (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
+  Unknown values still return WAV.
+- Streaming uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for that request.
   Besides the settings keys, three omnivoice >= 0.2 options are accepted here and only
   forwarded when set: `pad_duration` and `fade_duration` (seconds of silence padding and
@@ -253,7 +255,7 @@ No API key, like the other GET routes. What the admin's selection offers right n
   "voice_profiles": true,
   "streaming": "native",
   "languages": ["Auto", "Deutsch", "English", "Français", "Español", "中文", "日本語", "한국어"],
-  "response_formats": ["wav", "mp3", "pcm"],
+  "response_formats": ["wav", "mp3", "opus", "pcm"],
   "options": {
     "speed": false, "seed": true, "language": true, "instructions": true, "emotion": true,
     "speaking_rate": true, "pitch": true, "volume": true, "reference_mode": true
@@ -270,7 +272,7 @@ No API key, like the other GET routes. What the admin's selection offers right n
 | `voice_cloning`, `voice_profiles` | the engine clones a reference voice; saved voice profiles work (`false` on Phonon: a profile voice is a `404` on `/v1/audio/speech`) |
 | `streaming` | `native` sends audio as the engine produces it, `sentence` renders a whole sentence and then slices it |
 | `languages` | labels the engine has a language for; Phonon lists its one `phonon_lang` |
-| `response_formats` | `pcm` is the stream format, a non-streaming `pcm` request gets WAV; `mp3` is left out without ffmpeg |
+| `response_formats` | `pcm` is the stream format, a non-streaming `pcm` request gets WAV; `mp3` is left out without ffmpeg, `opus` without an ffmpeg that has the `libopus` encoder |
 | `options` | request fields the engine reads; the others are accepted and ignored |
 
 | Option | `omnivoice` | `ming` | `phonon` | `audio8_*` |
@@ -382,7 +384,8 @@ Content-Type: application/json
 ```
 
 Non-streaming requests return audio bytes. Use `response_format="wav"` for
-`audio/wav` or `response_format="mp3"` for `audio/mpeg`.
+`audio/wav`, `response_format="mp3"` for `audio/mpeg` or `response_format="opus"` for
+`audio/ogg` (Ogg/Opus, 96 kbit/s).
 
 OpenAI clients (e.g. Open WebUI with API base `http://<host>:8091/v1`) work out
 of the box: alias models (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`, ...) fall back
@@ -446,6 +449,7 @@ Completed public jobs can also be downloaded with:
 
 ```http
 GET /v1/jobs/{job_id}/audio?format=mp3
+GET /v1/jobs/{job_id}/audio?format=opus
 ```
 
 Finished audio stays in memory up to `max_retained_audio_mb` (default 256 MB,
@@ -735,7 +739,7 @@ DELETE /api/admin/jobs/{job_id}
 ```
 
 `DELETE` cancels active/queued jobs or removes completed jobs from memory.
-`/audio` returns completed WAV bytes by default, or MP3 with `?format=mp3`.
+`/audio` returns completed WAV bytes by default, MP3 with `?format=mp3` or Ogg/Opus with `?format=opus`.
 
 ### Voice Library
 

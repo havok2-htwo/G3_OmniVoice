@@ -336,6 +336,42 @@ def test_speech_can_return_mp3(monkeypatch) -> None:
     assert response.content == b'ID3mock-mp3'
 
 
+def test_speech_can_return_opus(monkeypatch) -> None:
+    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes: b'OggSmock-opus')
+    client = make_client()
+    response = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus'})
+    assert response.status_code == 200
+    assert response.headers['content-type'].startswith('audio/ogg')
+    assert response.headers['content-disposition'].endswith('.opus"')
+    assert response.content == b'OggSmock-opus'
+
+
+def test_wav_to_opus_writes_ogg_opus_at_96k() -> None:
+    import math
+    import struct
+
+    from omnivoice_tts_server.audio_export import opus_export_available, wav_to_opus
+
+    if not opus_export_available():
+        pytest.skip('ffmpeg without libopus')
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(24000)
+        # Two seconds of a 440/1100 Hz mix, so the encoder has to spend its bitrate.
+        wav.writeframes(b''.join(
+            struct.pack('<h', int(6000 * math.sin(i * 2 * math.pi * 440 / 24000)
+                                  + 4000 * math.sin(i * 2 * math.pi * 1100 / 24000)))
+            for i in range(48000)
+        ))
+    encoded = wav_to_opus(buffer.getvalue())
+    assert encoded[:4] == b'OggS'
+    assert b'OpusHead' in encoded[:200]
+    # Two seconds at 96 kbit/s are about 24 KB; far from the 96 KB of the PCM input.
+    assert 5_000 < len(encoded) < 60_000
+
+
 def test_openai_compat_listings_match_open_webui_shapes() -> None:
     client = make_client()
 
@@ -410,6 +446,12 @@ def test_completed_job_audio_can_be_downloaded_as_mp3(monkeypatch) -> None:
     assert public_audio.status_code == 200
     assert public_audio.headers['content-type'].startswith('audio/mpeg')
     assert public_audio.content == b'ID3job-mp3'
+
+    monkeypatch.setattr(router_v2, 'wav_to_opus', lambda wav_bytes: b'OggSjob-opus')
+    opus_audio = client.get(f'/v1/jobs/{job_id}/audio?format=opus')
+    assert opus_audio.status_code == 200
+    assert opus_audio.headers['content-type'].startswith('audio/ogg')
+    assert opus_audio.content == b'OggSjob-opus'
 
 
 def test_sentence_chunks_are_reserved_as_real_batches() -> None:

@@ -146,7 +146,7 @@ class SpeechRequest(BaseModel):
     # None = admin default (text_optimization_default) for public requests, 'off' otherwise.
     # Also accepts true/false. 'llm' is reserved. ref_text / instructions are never touched.
     text_optimization: TextOptimizationMode | None = None
-    # kbit/s of response_format "opus" (Ogg/Opus): 64, 96 or 128; None = 96. Other formats ignore it.
+    # kbit/s of response_format "opus" (Ogg/Opus): 64, 96 or 128; None = 64. Other formats ignore it.
     opus_bitrate: Literal[64, 96, 128] | None = None
     # Ming delivery controls for cloned voices (English values or German aliases; other engines ignore them).
     # Also read from metadata.<field> when the top-level field is not sent. On Ming, 'instructions' is the

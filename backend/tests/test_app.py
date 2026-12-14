@@ -348,7 +348,7 @@ def test_speech_can_return_opus(monkeypatch) -> None:
     for rate in (64, 128):
         picked = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus', 'opus_bitrate': rate})
         assert picked.status_code == 200
-    assert rates == [96, 64, 128]
+    assert rates == [64, 64, 128]
 
     refused = client.post('/v1/audio/speech', json={'input': 'Hallo Welt', 'response_format': 'opus', 'opus_bitrate': 80})
     assert refused.status_code == 422
@@ -469,7 +469,7 @@ def test_completed_job_audio_can_be_downloaded_as_mp3(monkeypatch) -> None:
     assert opus_audio.content == b'OggSjob-opus'
     assert client.get(f'/v1/jobs/{job_id}/audio?format=opus&opus_bitrate=64').status_code == 200
     assert client.get(f'/api/admin/jobs/{job_id}/audio?format=opus&opus_bitrate=128', headers=auth_headers()).status_code == 200
-    assert rates == [96, 64, 128]
+    assert rates == [64, 64, 128]
     assert client.get(f'/v1/jobs/{job_id}/audio?format=opus&opus_bitrate=80').status_code == 422
 
 

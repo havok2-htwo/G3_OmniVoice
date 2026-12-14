@@ -91,7 +91,7 @@ Useful notes:
 - `ref_audio` is reserved for direct clone integrations; saved voice profiles are the normal UI/API path.
 - `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
   (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
-  `opus_bitrate` picks its rate in kbit/s: `64`, `96` (default) or `128`; other values give `422`.
+  `opus_bitrate` picks its rate in kbit/s: `64` (default), `96` or `128`; other values give `422`.
   Unknown formats still return WAV.
 - Streaming uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for that request.
@@ -386,7 +386,7 @@ Content-Type: application/json
 
 Non-streaming requests return audio bytes. Use `response_format="wav"` for
 `audio/wav`, `response_format="mp3"` for `audio/mpeg` or `response_format="opus"` for
-`audio/ogg` (Ogg/Opus, 96 kbit/s).
+`audio/ogg` (Ogg/Opus, 64 kbit/s unless `opus_bitrate` says otherwise).
 
 OpenAI clients (e.g. Open WebUI with API base `http://<host>:8091/v1`) work out
 of the box: alias models (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`, ...) fall back
@@ -740,7 +740,7 @@ DELETE /api/admin/jobs/{job_id}
 ```
 
 `DELETE` cancels active/queued jobs or removes completed jobs from memory.
-`/audio` returns completed WAV bytes by default, MP3 with `?format=mp3` or Ogg/Opus with `?format=opus` (`&opus_bitrate=64|96|128`, default 96).
+`/audio` returns completed WAV bytes by default, MP3 with `?format=mp3` or Ogg/Opus with `?format=opus` (`&opus_bitrate=64|96|128`, default 64).
 
 ### Voice Library
 

@@ -4,9 +4,9 @@ import functools
 import shutil
 import subprocess
 
-# Ogg/Opus bitrates (kbit/s) a request may pick with opus_bitrate; 96 when it picks none.
+# Ogg/Opus bitrates (kbit/s) a request may pick with opus_bitrate; 64 when it picks none.
 OPUS_BITRATES_KBPS = (64, 96, 128)
-OPUS_DEFAULT_KBPS = 96
+OPUS_DEFAULT_KBPS = 64
 
 
 def _ffmpeg_executable() -> str | None:

@@ -213,7 +213,7 @@ Notes:
   controls for cloned voices (see below). Other engines ignore them.
 - `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
   (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
-  `opus_bitrate` picks its rate in kbit/s: `64`, `96` (default) or `128`; other values give `422`.
+  `opus_bitrate` picks its rate in kbit/s: `64` (default), `96` or `128`; other values give `422`.
   Unknown formats still return WAV.
 - Streaming still uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for one request.
@@ -731,7 +731,7 @@ Behavior:
 
 - `stream=false` with `response_format="wav"`: returns `audio/wav`
 - `stream=false` with `response_format="mp3"`: returns `audio/mpeg`
-- `stream=false` with `response_format="opus"`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s)
+- `stream=false` with `response_format="opus"`: returns `audio/ogg` (Ogg/Opus, 64 kbit/s by default)
 - `stream=true`: returns raw `audio/pcm` chunks
 - streaming PCM is mono, signed 16-bit little-endian. It is 24 kHz on OmniVoice, Ming and Phonon (Ming resamples its
   44.1 kHz output per stream), but 44.1 kHz on the Audio8 engines by default: the stream has no header, so read
@@ -1384,7 +1384,7 @@ Purpose:
 Query params:
 
 - `format=mp3`: returns `audio/mpeg`
-- `format=opus`: returns `audio/ogg` (Ogg/Opus, 96 kbit/s; `opus_bitrate=64|96|128` picks the rate)
+- `format=opus`: returns `audio/ogg` (Ogg/Opus, 64 kbit/s; `opus_bitrate=64|96|128` picks the rate)
 - omitted or any other value: returns `audio/wav`
 
 Notes:
@@ -1660,7 +1660,7 @@ Purpose:
 - `VoiceDesign` calls `model.generate(..., instruct=[...])`.
 - `Base` clone mode calls `model.generate(..., voice_clone_prompt=[...])`.
 - Saved clone voices require explicit consent and `ref_text`.
-- Non-streaming output can be returned as WAV, MP3 or Ogg/Opus (96 kbit/s, needs `libopus` in ffmpeg).
+- Non-streaming output can be returned as WAV, MP3 or Ogg/Opus (64 kbit/s by default, needs `libopus` in ffmpeg).
 - MP3 export uses FFmpeg. The app first checks `ffmpeg` on `PATH`, then falls back to the bundled `imageio-ffmpeg` package.
 - OmniVoice streaming is simulated by emitting PCM chunks after sentence/batch completion; Ming, Audio8 and
   Phonon stream natively (each chunk is sent the moment it is generated).

@@ -133,7 +133,7 @@ class TrimRecordingSynthesizer(MockSynthesizer):
 
 def test_cuda_trim_runs_when_the_queue_runs_empty_not_after_every_batch(tmp_path) -> None:
     synth = TrimRecordingSynthesizer()
-    queue = _queue(tmp_path, synth, max_batch_size=2, batch_wait_ms=0)
+    queue = _queue(tmp_path, synth, max_batch_size=2, batch_wait_ms=0, cuda_memory_trim_idle_delay_s=0)
 
     async def run() -> None:
         jobs = [await queue.submit(SpeechRequest(input=SENTENCE, model=AUTO)) for _ in range(5)]
@@ -150,6 +150,33 @@ def test_cuda_trim_runs_when_the_queue_runs_empty_not_after_every_batch(tmp_path
 
     asyncio.run(run())
     assert synth.events == ['batch2:trim_after=False', 'batch2:trim_after=False', 'batch1:trim_after=False', 'trim_idle']
+
+
+def test_cuda_trim_waits_for_the_idle_delay_and_a_new_request_cancels_it(tmp_path) -> None:
+    synth = TrimRecordingSynthesizer()
+    queue = _queue(tmp_path, synth, max_batch_size=2, batch_wait_ms=0, cuda_memory_trim_idle_delay_s=0.3)
+
+    async def wait_done(job) -> None:
+        for _ in range(300):
+            if job.completed_at:
+                return
+            await asyncio.sleep(0.01)
+
+    async def run() -> None:
+        await queue.start_worker()
+        await wait_done(await queue.submit(SpeechRequest(input=SENTENCE, model=AUTO)))
+        await asyncio.sleep(0.1)
+        assert 'trim_idle' not in synth.events  # still inside the delay
+        # A request inside the delay cancels the pending trim; the delay starts again after it.
+        await wait_done(await queue.submit(SpeechRequest(input=SENTENCE, model=AUTO)))
+        await asyncio.sleep(0.2)
+        assert 'trim_idle' not in synth.events
+        await asyncio.sleep(0.3)
+        assert synth.events.count('trim_idle') == 1
+        await queue.stop_worker()
+
+    asyncio.run(run())
+    assert synth.events == ['batch1:trim_after=False', 'batch1:trim_after=False', 'trim_idle']
 
 
 class SlowUrgentSynthesizer(MockSynthesizer):

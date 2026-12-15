@@ -192,8 +192,10 @@ their saved values, which take precedence over these defaults.
   (the shipped values come from the OmniVoice WER seed benchmark), `engine_seeds` for
   Ming, Audio8 and Phonon; the active engine picks its own, `null` means random.
 - `bfloat16`, `sdpa` attention with cuDNN first (`sdpa_prefer_cudnn`), packed CFG rows
-  (`packed_cfg`), `torch.compile` on, CUDA cache trim once the queue runs empty
-  (`cuda_memory_trim_after_batch`), warmup on start
+  (`packed_cfg`), CUDA graph replay for batches of 1-2 sentences (`cuda_graph_max_rows` 2),
+  `torch.compile` on, CUDA cache trim when the queue is empty
+  (`cuda_memory_trim_after_batch`; `cuda_memory_trim_idle_delay_s` 0), warmup on start
+  (one and two rows)
 - A streaming request that arrives during a batch gets its first sentence rendered at
   the batch's next diffusion step (`stream_first_preempt`); the running batch's audio
   does not change
@@ -225,6 +227,28 @@ services running; details in `docs/perf-experiments-2026-10-16.md`):
 - Bit-identical: codec decode overlaps the silence trimming of the previous item, the
   silence trimming is an exact numpy port of pydub, the CUDA trim waits for an empty
   queue, nvidia-smi runs off the event loop.
+
+Measured on the RTX 4090 (Ryzen 9 5900X, `num_step` 25, never-repeated sentences;
+details in `docs/perf-experiments-2026-12-15.md`), all bit-identical:
+
+| Batch | before 2026-12-15 | now |
+| --- | --- | --- |
+| 1 sentence | 529 ms | 171 ms |
+| 2 sentences | 599 ms | 385 ms |
+| 3-4 sentences | unchanged (GPU-bound) | |
+
+- `cuda_graph_max_rows`: batches up to this size replay the forward from one CUDA graph
+  instead of launching ~440 kernels per step; small batches were limited by the
+  launcher, not by the GPU. The graph pool takes ~90 MB (1 row) to ~230 MB (2 rows)
+  until the next cache trim; server check on the RTX 4090: lone request 519-751 -> 286 ms,
+  peak VRAM +56 MB.
+- One GPU thread for the engine (cuDNN attention plans are per thread), the warm-up also
+  compiles the multi-row graph, and the Windows timer runs at 1 ms so the batch window is
+  not stretched by the 15.6 ms tick.
+- `cuda_memory_trim_idle_delay_s` (off): keeps the VRAM cache for that many seconds of
+  empty queue; saves 60-120 ms on the next batch of 3-4, costs about 550 MB peak VRAM.
+- `packed_length_bucket` (off): rounds the row length up so cuDNN plans repeat, 12-15 %
+  for single sentences; not bit-identical, try 32 after a listening test.
 
 ## Operator Features
 

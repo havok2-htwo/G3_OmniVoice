@@ -4,6 +4,41 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - small batches no longer wait for the kernel launcher (OmniVoice, bit-identical)
+
+Measured on the RTX 4090 box (Ryzen 9 5900X, Windows 11), `num_step` 25; details and the method in
+`docs/perf-experiments-2026-12-15.md`.
+
+- **CUDA graph replay for batches of 1 and 2 sentences** (`cuda_graph_max_rows`, default 2, 0 = off). A forward
+  launches about 440 GPU kernels, and on this box launching them took longer than the GPU needed to run them at
+  small batch sizes. The packed loop now captures the forward once per generate and replays it. Single sentence:
+  529 -> 171 ms (2.7x), two sentences: 599 -> 385 ms (1.55x), on never-repeated sentences; a stream's first sentence
+  that preempts a running batch: 506 -> 257 ms. Batches of 3 and 4 gain 2-3 % and keep the direct path. Same PCM
+  hashes as before. The graph pool takes about 90 MB (1 row) to 230 MB (2 rows) and is released with every cache
+  trim: single-sentence traffic peaks lower than before, traffic mixing batches of 2 and 4 up to ~170 MB higher
+  (3154 -> 3322 MB measured); `cuda_graph_max_rows = 1` keeps that at +14 MB. If a capture fails, the server logs
+  it and continues with direct launches. Over HTTP against the running server: lone request 519-751 -> 286 ms
+  median, first streamed bytes 581-643 -> 303 ms, four concurrent requests and a 12-sentence text unchanged, peak
+  VRAM on the GPU 4242 -> 4298 MB.
+- **One GPU thread for the engine.** cuDNN builds an attention plan per (rows, length) and per thread: 37 ms and
+  1.15 MB of host RAM each, never freed. On asyncio's shared thread pool every pool thread built each shape again.
+- **Optional delay for the idle VRAM trim** (`cuda_memory_trim_idle_delay_s`, default 0 = at once as before). The
+  trim right after an isolated request costs the next one +60 ms (batch of 3) to +120 ms (batch of 4). Off by
+  default: with 5 s the allocator kept the blocks of every batch shape and the server peaked 550 MB higher
+  (4242 -> 4788 MB on the GPU) without a measurable gain in the HTTP check.
+- **Warm-up with one and with two rows.** The first batch of two or more sentences after a start recompiled the
+  model under load (35-41 s with a warm compile cache, 85 s cold, worker blocked). That compile now happens in the
+  warm-up; the start takes that much longer.
+- **1 ms timer tick on Windows** while the server runs: the 30 ms batch window lasted 37 ms on average (up to
+  46 ms) for a lone request, now 31.4 ms.
+
+### Added - optional row length bucket (`packed_length_bucket`, off)
+
+- Rounds the padded row length up to a multiple (try 32) so cuDNN attention plans repeat: 12-15 % less time for a
+  single new sentence once the plans exist, ~5 % for two, and the host RAM taken by plans stays bounded. Not
+  bit-identical: a seed then often returns another, equally valid take (single sentences identical in 21 of 30
+  cases, batches in about half), so it is off until a listening test.
+
 ### Added - Opus bitrate per request
 
 - `opus_bitrate` (kbit/s: `64`, `96`, `128`) picks the Ogg/Opus rate: as a field of `/v1/audio/speech` and as a query

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import gc
 import hashlib
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 import wave
 from dataclasses import dataclass
 from types import MethodType
@@ -456,6 +457,14 @@ class OmniVoiceSynthesizer:
         self._urgent_lock = threading.Lock()
         self._rendering = False
         self._in_urgent = False
+        # All GPU work of this engine runs on one thread. cuDNN keeps its attention plans in a thread-local cache
+        # (~37 ms to build and ~1.1 MB of host RAM per (rows, length), never freed), and cuBLAS/cuDNN handles are
+        # per thread too; on asyncio's shared default pool every pool thread paid for each shape again.
+        self._gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='omnivoice-gpu')
+
+    async def _on_gpu_thread(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+        return await asyncio.get_running_loop().run_in_executor(self._gpu_executor, call)
 
     def runtime_info(self) -> dict[str, Any]:
         return {
@@ -491,7 +500,7 @@ class OmniVoiceSynthesizer:
             if resolved_source is not None and resolved_source == self._loaded_model_source:
                 self._loaded_model_id = target_model
                 return target_model, 0
-        warm_ms = await asyncio.to_thread(self._load_model_sync, target_model)
+        warm_ms = await self._on_gpu_thread(self._load_model_sync, target_model)
         return target_model, warm_ms
 
     async def preload(self, requested_model: str | None = None) -> tuple[str, int]:
@@ -499,12 +508,12 @@ class OmniVoiceSynthesizer:
 
     async def warmup(self, requested_model: str | None = None, request: SpeechRequest | None = None) -> tuple[str, int]:
         model_id, warm_ms = await self.ensure_model(requested_model)
-        await asyncio.to_thread(self._run_warmup_inference, model_id, request)
+        await self._on_gpu_thread(self._run_warmup_inference, model_id, request)
         return model_id, warm_ms
 
     async def unload(self) -> tuple[str, int]:
         model_id = self._loaded_model_id or self.settings.active_model
-        await asyncio.to_thread(self._release_model)
+        await self._on_gpu_thread(self._release_model)
         return model_id, 0
 
     async def reload(self, requested_model: str | None = None) -> tuple[str, int]:
@@ -512,12 +521,12 @@ class OmniVoiceSynthesizer:
         return await self.ensure_model(requested_model)
 
     async def free_memory(self) -> dict[str, int | str | bool | None]:
-        return await asyncio.to_thread(self._free_memory_sync)
+        return await self._on_gpu_thread(self._free_memory_sync)
 
     async def render_batch(self, items: list[BatchSynthesisItem], *, trim_after: bool = True) -> list[BatchSynthesisResult]:
         if not items:
             return []
-        return await asyncio.to_thread(self._render_batch_thread, items, trim_after)
+        return await self._on_gpu_thread(self._render_batch_thread, items, trim_after)
 
     def _render_batch_thread(self, items: list[BatchSynthesisItem], trim_after: bool) -> list[BatchSynthesisResult]:
         with self._urgent_lock:
@@ -588,12 +597,14 @@ class OmniVoiceSynthesizer:
                 self._run_urgent_sync()
 
         register(hook)
+        # The CUDA graph path calls model.forward directly (no hooks inside a capture) and runs this instead.
+        packed_decode.set_step_boundary(model, lambda: hook(model, ()))
 
     async def trim_idle(self) -> None:
         """Release the CUDA cache once the queue has run empty (the queue calls this instead of a per-batch trim)."""
         if self._model is None or not self.settings.cuda_memory_trim_after_batch:
             return
-        await asyncio.to_thread(self._trim_cuda_cache_sync, collect_garbage=False)
+        await self._on_gpu_thread(self._trim_cuda_cache_sync, collect_garbage=False)
 
     def _load_model_sync(self, model_id: str) -> int:
         start = time.perf_counter()
@@ -708,7 +719,15 @@ class OmniVoiceSynthesizer:
             # One row per item [cond | uncond] instead of 2B padded rows (packed_decode). Installed before the
             # compile and the warm-up, so the warm-up compiles the shapes real requests use.
             if packed_decode.install(model):
-                logger.info('packed CFG decoding active')
+                graph_rows = max(0, int(getattr(self.settings, 'cuda_graph_max_rows', 0) or 0))
+                packed_decode.set_graph_rows(model, graph_rows)
+                length_bucket = max(0, int(getattr(self.settings, 'packed_length_bucket', 0) or 0))
+                packed_decode.set_length_bucket(model, length_bucket)
+                logger.info(
+                    'packed CFG decoding active (CUDA graph replay up to %s rows, length bucket %s)',
+                    graph_rows,
+                    length_bucket,
+                )
         # torch.compile would trace around FlashInfer's patched forwards and planned
         # wrapper; upstream runs that path eager.
         if getattr(self.settings, 'compile_model', False) and not use_flashinfer:
@@ -860,26 +879,24 @@ class OmniVoiceSynthesizer:
                     else 'Dies ist ein Aufwaermsatz fuer das Sprachmodell mit etwa zwanzig Woertern, damit die Kernel fuer typische Eingaben vorbereitet sind.'
                 )
                 language = self._normalize_language(request.language if request and request.language else None)
-                if task_type == TaskType.voice_design:
-                    self._model.generate(
-                        text=[text],
-                        language=[language],
-                        instruct=[
-                            normalize_voice_design_instruct(request.instructions if request else None)
-                        ],
-                    )
-                elif task_type == TaskType.base:
-                    profile = self._warmup_voice_profile()
-                    if profile is None:
-                        logger.info('warmup skipped for Base model (requires saved voice profile with ref_text)')
-                        return
-                    self._model.generate(
-                        text=[text],
-                        language=[language],
-                        voice_clone_prompt=[self._clone_prompt_from_profile(profile, ref_text=profile.ref_text)],
-                    )
-                else:
-                    self._model.generate(text=[text], language=[language])
+                # Rows 1, then 2: torch.compile specialises a batch dimension of 1, so the first batch of two or
+                # more sentences would otherwise recompile under load (40 s with a warm Inductor cache, 85 s cold,
+                # with the single worker blocked). The graph compiled for 2 rows serves every larger batch.
+                second = 'Ein zweiter, etwas kuerzerer Satz waermt den Graphen fuer mehrere Zeilen auf.'
+                for texts in ([text], [text, second]):
+                    rows = len(texts)
+                    if task_type == TaskType.voice_design:
+                        instruct = normalize_voice_design_instruct(request.instructions if request else None)
+                        self._model.generate(text=texts, language=[language] * rows, instruct=[instruct] * rows)
+                    elif task_type == TaskType.base:
+                        profile = self._warmup_voice_profile()
+                        if profile is None:
+                            logger.info('warmup skipped for Base model (requires saved voice profile with ref_text)')
+                            return
+                        prompt = self._clone_prompt_from_profile(profile, ref_text=profile.ref_text)
+                        self._model.generate(text=texts, language=[language] * rows, voice_clone_prompt=[prompt] * rows)
+                    else:
+                        self._model.generate(text=texts, language=[language] * rows)
             logger.info('warmup model_id=%s done', model_id)
         except Exception as exc:
             logger.warning('warmup failed (non-critical): %s', exc)
@@ -1067,6 +1084,8 @@ class OmniVoiceSynthesizer:
             return
         if not self._torch.cuda.is_available():
             return
+        # The CUDA graph pool is invisible to empty_cache while it lives: drop it so the trim returns its blocks too.
+        packed_decode.release_graph_pool()
         try:
             if cuda_index < self._torch.cuda.device_count():
                 self._torch.cuda.set_device(cuda_index)

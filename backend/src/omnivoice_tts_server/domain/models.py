@@ -397,9 +397,12 @@ class ServerSettingsResponse(BaseModel):
     compile_cudagraphs: bool
     sdpa_prefer_cudnn: bool = True
     packed_cfg: bool = True
+    cuda_graph_max_rows: int = 2
+    packed_length_bucket: int = 0
     stream_first_preempt: bool = True
     cudagraph_skip_dynamic_graphs: bool
     cuda_memory_trim_after_batch: bool
+    cuda_memory_trim_idle_delay_s: float = 0.0
     warmup_on_startup: bool
     sample_rate: int
     poll_interval_ms: int
@@ -490,9 +493,12 @@ class ServerSettingsUpdateRequest(BaseModel):
     compile_cudagraphs: bool | None = None
     sdpa_prefer_cudnn: bool | None = None
     packed_cfg: bool | None = None
+    cuda_graph_max_rows: int | None = Field(default=None, ge=0, le=64)
+    packed_length_bucket: int | None = Field(default=None, ge=0, le=256)
     stream_first_preempt: bool | None = None
     cudagraph_skip_dynamic_graphs: bool | None = None
     cuda_memory_trim_after_batch: bool | None = None
+    cuda_memory_trim_idle_delay_s: float | None = Field(default=None, ge=0.0, le=600.0)
     warmup_on_startup: bool | None = None
     poll_interval_ms: int | None = Field(default=None, ge=250, le=5000)
     theme: str | None = None

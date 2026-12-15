@@ -55,9 +55,12 @@ RUNTIME_SETTINGS_FIELDS = {
     'compile_cudagraphs',
     'sdpa_prefer_cudnn',
     'packed_cfg',
+    'cuda_graph_max_rows',
+    'packed_length_bucket',
     'stream_first_preempt',
     'cudagraph_skip_dynamic_graphs',
     'cuda_memory_trim_after_batch',
+    'cuda_memory_trim_idle_delay_s',
     'warmup_on_startup',
     'frontend_poll_interval_ms',
     'frontend_theme',
@@ -222,11 +225,29 @@ class Settings(BaseSettings):
     # One row per item [conditional | unconditional] instead of 2B padded rows (packed_decode.py). Not
     # bit-identical (listening test passed 2026-10-16); ~20-33 % faster per generate on the RTX 5090. Applied at model load.
     packed_cfg: bool = True
+    # With packed_cfg: batches of up to this many rows replay the forward from a CUDA graph captured once per
+    # generate (packed_decode.py) instead of launching ~440 kernels per step. Bit-identical. Small batches are
+    # launch-bound on Windows: RTX 4090 + Ryzen 5900X, batch 1 about 3x and batch 2 about 1.3x faster, 2-3 % at 3-4
+    # rows, where the extra graph pool is not worth it. 0 = off. Applied at model load.
+    cuda_graph_max_rows: int = Field(default=2, ge=0, le=64)
+    # With packed_cfg: round the padded row length up to a multiple of this. cuDNN builds an attention plan per
+    # distinct (rows, length) (~37 ms and ~1.1 MB of host RAM each, never freed); sentence lengths rarely repeat
+    # exactly, so nearly every generate pays for a build and host RAM grows with every new shape. With 32 the shapes
+    # repeat (about 60 lengths per row count): 12-15 % less time for a single new sentence once the plans exist,
+    # ~5 % at 2 rows. Not bit-identical: the padding changes kernel rounding, and with the stochastic sampler a seed
+    # then often gives another, equally valid take (single rows 21 of 30 identical, batches about half). Off until
+    # a listening test. 0 = exact length. Applied at model load.
+    packed_length_bucket: int = Field(default=0, ge=0, le=256)
     # A stream's first sentence that arrives while a batch renders runs solo at the batch's next diffusion step
     # boundary instead of after the batch. The running batch's audio is unchanged (random state restored).
     stream_first_preempt: bool = True
     cudagraph_skip_dynamic_graphs: bool = True
     cuda_memory_trim_after_batch: bool = True
+    # Seconds the queue must stay empty before that trim runs (0 = at once). A trim right after an isolated request
+    # costs the next one +60 ms (batch of 3) to +120 ms (batch of 4) on the RTX 4090 under Windows, because the
+    # driver hands the working set out again. Off by default: without the trim between requests the allocator keeps
+    # the blocks of every batch shape, +550 MB peak in the server check (4242 -> 4788 MB on the GPU).
+    cuda_memory_trim_idle_delay_s: float = Field(default=0.0, ge=0.0, le=600.0)
     warmup_on_startup: bool = True
     preferred_device: str = 'cuda:0'
     # sdpa | flex_attention | eager. flex_attention gets its padding mask converted to a

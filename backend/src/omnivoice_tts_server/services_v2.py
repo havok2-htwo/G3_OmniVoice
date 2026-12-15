@@ -133,6 +133,39 @@ class QueueService:
         # (until their sentence_finished marker) and the running batches by id.
         self._native_inflight: set[tuple[str, int]] = set()
         self._running_batches: dict[str, dict[str, Any]] = {}
+        self._idle_trim_task: asyncio.Task | None = None
+
+    def _cancel_idle_trim(self) -> None:
+        task, self._idle_trim_task = self._idle_trim_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _trim_when_idle(self, trim_idle: Any) -> None:
+        """Release the CUDA cache once the queue has been empty for cuda_memory_trim_idle_delay_s.
+
+        Trimming the moment the queue runs empty made the next request re-acquire its working set from the driver:
+        +60 ms for a batch of 3 and +120 ms for a batch of 4 on the RTX 4090 under Windows. With the delay, requests
+        that follow each other within it keep the cached blocks; idle VRAM drops that much later, the peak is the same.
+        """
+        delay_s = float(getattr(self.settings, 'cuda_memory_trim_idle_delay_s', 0.0) or 0.0)
+        self._cancel_idle_trim()
+        if delay_s <= 0:
+            await trim_idle()
+            return
+
+        async def later() -> None:
+            await asyncio.sleep(delay_s)
+            async with self.store.job_condition:
+                busy = (
+                    self.store.current_batch is not None
+                    or bool(self._running_batches)
+                    or bool(self.store.waiting_requests)
+                    or bool(self.store.active_request_ids)
+                )
+            if not busy:
+                await trim_idle()
+
+        self._idle_trim_task = asyncio.create_task(later())
 
     async def start_worker(self) -> None:
         if self.store.worker_task and not self.store.worker_task.done():
@@ -145,6 +178,7 @@ class QueueService:
         return len(self._running_batches)
 
     async def stop_worker(self) -> None:
+        self._cancel_idle_trim()
         self.store.worker_stop.set()
         async with self.store.job_condition:
             self.store.job_condition.notify_all()
@@ -447,6 +481,7 @@ class QueueService:
 
                 batch_plan = self._build_batch_plan_locked()
                 if batch_plan:
+                    self._cancel_idle_trim()
                     batch_items, current_batch, involved_job_ids = self._reserve_batch_locked(batch_plan)
                 if not batch_plan or not batch_items or current_batch is None:
                     # Woken but nothing to plan (e.g. only a cancelled job whose first sentence is still in flight
@@ -537,7 +572,7 @@ class QueueService:
             await self._publish_state()
             trim_idle = getattr(self.synthesizer, 'trim_idle', None)
             if queue_idle and callable(trim_idle):
-                await trim_idle()
+                await self._trim_when_idle(trim_idle)
 
         self.store.worker_state = 'stopped'
         await self._publish_state()

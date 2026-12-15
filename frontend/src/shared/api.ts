@@ -101,9 +101,12 @@ export interface ServerSettings {
   compile_cudagraphs: boolean;
   sdpa_prefer_cudnn?: boolean;
   packed_cfg?: boolean;
+  cuda_graph_max_rows?: number;
+  packed_length_bucket?: number;
   stream_first_preempt?: boolean;
   cudagraph_skip_dynamic_graphs: boolean;
   cuda_memory_trim_after_batch: boolean;
+  cuda_memory_trim_idle_delay_s?: number;
   warmup_on_startup: boolean;
   sample_rate: number;
   /** Read-only: rate of the audio the active engine sends, or the target's during a switch. */

@@ -67,9 +67,12 @@ PRESET_KEYS = (
     'compile_cudagraphs',
     'sdpa_prefer_cudnn',
     'packed_cfg',
+    'cuda_graph_max_rows',
+    'packed_length_bucket',
     'stream_first_preempt',
     'cudagraph_skip_dynamic_graphs',
     'cuda_memory_trim_after_batch',
+    'cuda_memory_trim_idle_delay_s',
     'warmup_on_startup',
     'max_parallel_requests',
     'max_batch_size',
@@ -131,11 +134,16 @@ _TIER_COMMON: dict[str, Any] = {
     'compile_cudagraphs': False,
     'cudagraph_skip_dynamic_graphs': True,
     'cuda_memory_trim_after_batch': True,
+    'cuda_memory_trim_idle_delay_s': 0.0,
     'warmup_on_startup': True,
     # Packed CFG rows + cuDNN attention: ~33-39 % less time per batch on the RTX 5090, listening test passed
     # 2026-10-16. cuDNN SDPA also runs on Ampere (3090); not measured there.
     'packed_cfg': True,
     'sdpa_prefer_cudnn': True,
+    # Batches of 1-2 rows replay the forward from a CUDA graph (bit-identical; launch-bound on Windows otherwise).
+    'cuda_graph_max_rows': 2,
+    # Exact row length (bit-identical). 32 makes cuDNN attention plans repeat; not bit-identical, see config.py.
+    'packed_length_bucket': 0,
     'stream_first_preempt': True,
     'batch_wait_ms': 30,
     'max_input_chars': 25000,

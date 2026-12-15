@@ -1,11 +1,51 @@
 from __future__ import annotations
 
+import contextlib
+import sys
+from collections.abc import Iterator
+
 import uvicorn
 
 from .app import create_app
 from .config import get_settings
 
 app = create_app()
+
+
+@contextlib.contextmanager
+def windows_timer_resolution(period_ms: int = 1) -> Iterator[None]:
+    """Run with a 1 ms Windows timer tick instead of the default 15.6 ms.
+
+    asyncio timeouts end on a timer tick, so the 30 ms batch window lasted 37 ms on average (up to 46 ms) for
+    every lone request; with a 1 ms tick it is 31.5 ms. Windows 11 ignores the request for a process whose window
+    is minimised or hidden unless the process opts out of that throttling, hence the second call. No-op elsewhere.
+    """
+    if sys.platform != 'win32':
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    active = False
+    try:
+        class PowerThrottling(ctypes.Structure):
+            _fields_ = [('Version', wintypes.ULONG), ('ControlMask', wintypes.ULONG), ('StateMask', wintypes.ULONG)]
+
+        # ProcessPowerThrottling = 4, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4; StateMask 0 = honour it.
+        state = PowerThrottling(1, 0x4, 0)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state))
+        active = ctypes.windll.winmm.timeBeginPeriod(period_ms) == 0
+    except Exception:  # noqa: BLE001 - latency nicety only
+        active = False
+    try:
+        yield
+    finally:
+        if active:
+            with contextlib.suppress(Exception):
+                ctypes.windll.winmm.timeEndPeriod(period_ms)
 
 
 def main() -> None:
@@ -17,7 +57,8 @@ def main() -> None:
         torch.set_float32_matmul_precision('high')
 
     settings = get_settings()
-    uvicorn.run(app, host=settings.host, port=settings.port, reload=False)
+    with windows_timer_resolution():
+        uvicorn.run(app, host=settings.host, port=settings.port, reload=False)
 
 
 if __name__ == '__main__':

@@ -197,8 +197,9 @@ _OMNIVOICE_SETTINGS_FIELDS = (
     'default_voice', 'preferred_device', 'model_directory', 'allow_model_downloads', 'max_parallel_requests',
     'max_batch_size', 'batch_wait_ms', 'vram_budget_mb', 'stream_chunk_ms', 'torch_dtype', 'num_step',
     'guidance_scale', 'duration', 't_shift', 'position_temperature', 'class_temperature', 'audio_chunk_duration',
-    'audio_chunk_threshold', 'compile_model', 'sdpa_prefer_cudnn', 'packed_cfg', 'stream_first_preempt',
-    'cudagraph_skip_dynamic_graphs', 'cuda_memory_trim_after_batch', 'warmup_on_startup', 'denoise',
+    'audio_chunk_threshold', 'compile_model', 'sdpa_prefer_cudnn', 'packed_cfg', 'cuda_graph_max_rows',
+    'packed_length_bucket', 'stream_first_preempt', 'cudagraph_skip_dynamic_graphs',
+    'cuda_memory_trim_after_batch', 'cuda_memory_trim_idle_delay_s', 'warmup_on_startup', 'denoise',
     'preprocess_prompt', 'postprocess_output',
 )
 _AUDIO8_SHARED_SETTINGS_FIELDS = (

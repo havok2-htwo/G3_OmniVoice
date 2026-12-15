@@ -13,16 +13,122 @@ are equal up to floating-point rounding, not bit-identical.
 
 ``install(model)`` binds the packed loop as the model's ``_generate_iterative``; ``uninstall`` restores the stock one.
 The loop below follows omnivoice 0.1.5 ``_generate_iterative`` line by line except for the batch layout.
+
+CUDA graph replay (``set_graph_rows``): a forward launches ~440 kernels (28 layers), and on Windows/WDDM launching
+them costs more CPU time than a small batch needs GPU time, so a batch of 1 or 2 rows is launch-bound (RTX 4090 +
+Ryzen 5900X: 15-21 ms per step at 1 row against ~6 ms of GPU work). For batches up to ``graph_rows`` rows the loop
+captures the forward once per generate into a ``torch.cuda.CUDAGraph`` and replays it for the remaining steps: one
+launch per step. Same kernels on the same inputs, so the audio stays bit-identical to the direct packed loop. The
+input tensors already live for the whole generate and are updated in place, which is what a replay needs. Larger
+batches are GPU-bound (2-3 % gain measured at 3-4 rows) and keep the direct path.
+
+Graph memory: captured activations live in a private allocator pool that the idle cache trim cannot see. All graphs
+share one pool, kept alive by a trivial keep-alive graph (a pool dies with its last graph), so consecutive small
+generates reuse the same blocks: about 90 MB for 1 row and 230 MB for 2 rows of ~7 s sentences. The pool stays
+while requests keep coming, also across larger direct batches (handing it back there would make the large batch
+re-acquire its working set from the driver); ``release_graph_pool`` drops it, and the synthesizer calls that before
+every cache trim.
 """
 from __future__ import annotations
 
+import logging
 import math
 from types import MethodType
-from typing import Any
+from typing import Any, Callable
 
 import torch
 
+logger = logging.getLogger(__name__)
+
 _ATTR = '_g3_packed_cfg'
+_GRAPH_ROWS_ATTR = '_g3_graph_rows'
+_GRAPH_SEEN_ATTR = '_g3_graph_seen_rows'
+_STEP_BOUNDARY_ATTR = '_g3_step_boundary'
+_LENGTH_BUCKET_ATTR = '_g3_length_bucket'
+
+# Shared by all graphs of the process (one model is resident at a time, one generate runs at a time; a stream's
+# urgent first sentence nests inside a running generate on the same thread).
+_capture_stream: Any = None
+_graph_pool: Any = None
+_keep_alive: Any = None
+_graph_disabled: str | None = None
+
+
+def set_graph_rows(model: Any, rows: int) -> None:
+    """Replay the forward from a CUDA graph for batches of up to ``rows`` rows (0 = always launch directly)."""
+    setattr(model, _GRAPH_ROWS_ATTR, max(0, int(rows or 0)))
+
+
+def set_length_bucket(model: Any, bucket: int) -> None:
+    """Round the padded row length up to a multiple of ``bucket`` (0 or 1 = exact length).
+
+    cuDNN builds an attention plan per distinct (rows, L) and per thread, ~37 ms on the RTX 4090 box, and never
+    for a mask-free shortcut (PyTorch aten/native/cudnn/MHA.cpp: thread-local cache keyed on the exact shape).
+    Sentence lengths rarely repeat exactly, so almost every generate paid that build. Rounding L up makes the
+    shapes repeat. The extra positions are padding that attends only to itself, exactly like the padding a
+    shorter row already gets next to a longer one in the same batch. Not bit-identical: the padded shape changes
+    kernel rounding, and the sampler then often lands on another, equally valid take for the same seed.
+    """
+    setattr(model, _LENGTH_BUCKET_ATTR, max(0, int(bucket or 0)))
+
+
+def set_step_boundary(model: Any, callback: Callable[[], None] | None) -> None:
+    """Called before every diffusion step of the graph path, which bypasses the model's forward pre-hooks."""
+    setattr(model, _STEP_BOUNDARY_ATTR, callback)
+
+
+def graph_pool_active() -> bool:
+    return _graph_pool is not None
+
+
+def graph_disabled_reason() -> str | None:
+    return _graph_disabled
+
+
+def release_graph_pool() -> bool:
+    """Drop the shared graph pool; its blocks return to the driver with the next ``torch.cuda.empty_cache()``.
+
+    Only between generates or before a generate's first capture: a live graph of a running generate keeps the pool.
+    Returns True if there was a pool.
+    """
+    global _graph_pool, _keep_alive
+    had = _graph_pool is not None
+    _keep_alive = None
+    _graph_pool = None
+    return had
+
+
+def _ensure_graph_pool(device: Any) -> None:
+    global _capture_stream, _graph_pool, _keep_alive
+    if _capture_stream is None:
+        _capture_stream = torch.cuda.Stream(device=device)
+    if _graph_pool is not None:
+        return
+    pool = torch.cuda.graph_pool_handle()
+    keep = torch.cuda.CUDAGraph()
+    torch.cuda.synchronize()
+    with torch.cuda.stream(_capture_stream):
+        keep.capture_begin(pool=pool)
+        try:
+            anchor = torch.zeros(1, device=device) + 1
+        finally:
+            keep.capture_end()
+    _graph_pool = pool
+    _keep_alive = (keep, anchor)
+
+
+def _capture_forward(device: Any, forward: Callable[[], torch.Tensor]) -> tuple[Any, torch.Tensor]:
+    """Record one forward (not executed) into a graph on the capture stream; ``replay`` runs it."""
+    _ensure_graph_pool(device)
+    graph = torch.cuda.CUDAGraph()
+    torch.cuda.synchronize()
+    with torch.cuda.stream(_capture_stream):
+        graph.capture_begin(pool=_graph_pool)
+        try:
+            out = forward()
+        finally:
+            graph.capture_end()
+    return graph, out
 
 
 def _packed_generate_iterative(self: Any, task: Any, gen_config: Any) -> list[torch.Tensor]:
@@ -47,6 +153,10 @@ def _packed_generate_iterative(self: Any, task: Any, gen_config: Any) -> list[to
     t_lens = list(task.target_lens)
     row_lens = [c + t for c, t in zip(c_lens, t_lens)]
     L = max(row_lens)
+    bucket = int(getattr(self, _LENGTH_BUCKET_ATTR, 0) or 0)
+    if bucket > 1:
+        # Same padding rule as a shorter row next to a longer one; makes (rows, L) repeat (see set_length_bucket).
+        L = -(-L // bucket) * bucket
     pad_id = self.config.audio_mask_id
 
     batch_input_ids = torch.full((B, C, L), pad_id, dtype=torch.long, device=self.device)
@@ -90,13 +200,54 @@ def _packed_generate_iterative(self: Any, task: Any, gen_config: Any) -> list[to
 
     layer_ids = torch.arange(C, device=self.device).view(1, -1, 1)
 
-    for step in range(gen_config.num_step):
-        batch_logits = self(
+    global _graph_disabled
+    graph_rows = int(getattr(self, _GRAPH_ROWS_ATTR, 0) or 0)
+    use_graph = 0 < B <= graph_rows and self.device.type == 'cuda' and _graph_disabled is None
+    graph: Any = None
+    graph_logits: torch.Tensor | None = None
+    step_boundary = getattr(self, _STEP_BOUNDARY_ATTR, None) if use_graph else None
+    seen_rows: set[int] = self.__dict__.setdefault(_GRAPH_SEEN_ATTR, set())
+
+    def graph_forward() -> torch.Tensor:
+        # self.forward, not self(...): no hooks inside the capture (step_boundary runs them outside).
+        return self.forward(
             input_ids=batch_input_ids,
             audio_mask=batch_audio_mask,
             attention_mask=batch_attention_mask,
             position_ids=position_ids,
-        ).logits.to(torch.float32)
+        ).logits
+
+    for step in range(gen_config.num_step):
+        if use_graph:
+            if step_boundary is not None:
+                step_boundary()
+            if graph is None and B not in seen_rows:
+                # First generate with this row count: run one step directly so torch.compile builds (or loads)
+                # its graph outside a capture.
+                seen_rows.add(B)
+                logits = graph_forward()
+            else:
+                if graph is None:
+                    try:
+                        graph, graph_logits = _capture_forward(self.device, graph_forward)
+                    except Exception as exc:  # noqa: BLE001 - never fail a request over an optimisation
+                        _graph_disabled = f'{type(exc).__name__}: {exc}'
+                        logger.warning('CUDA graph capture failed, direct launches from now on: %s', _graph_disabled)
+                        graph, graph_logits, use_graph = None, None, False
+                        release_graph_pool()
+                if graph is not None:
+                    graph.replay()
+                    logits = graph_logits
+                else:
+                    logits = graph_forward()
+            batch_logits = logits.to(torch.float32)
+        else:
+            batch_logits = self(
+                input_ids=batch_input_ids,
+                audio_mask=batch_audio_mask,
+                attention_mask=batch_attention_mask,
+                position_ids=position_ids,
+            ).logits.to(torch.float32)
 
         for i in range(B):
             k = schedules[i][step]
@@ -136,7 +287,8 @@ def install(model: Any) -> bool:
 
 
 def uninstall(model: Any) -> None:
-    for name in ('_generate_iterative', _ATTR):
+    attrs = (_ATTR, _GRAPH_ROWS_ATTR, _GRAPH_SEEN_ATTR, _STEP_BOUNDARY_ATTR, _LENGTH_BUCKET_ATTR)
+    for name in ('_generate_iterative', *attrs):
         try:
             delattr(model, name)
         except AttributeError:

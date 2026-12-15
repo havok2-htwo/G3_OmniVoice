@@ -327,9 +327,12 @@ def _settings_response(settings: Any, synthesizer: Any = None, switcher: Any = N
         compile_cudagraphs=settings.compile_cudagraphs,
         sdpa_prefer_cudnn=bool(getattr(settings, 'sdpa_prefer_cudnn', True)),
         packed_cfg=bool(getattr(settings, 'packed_cfg', True)),
+        cuda_graph_max_rows=int(getattr(settings, 'cuda_graph_max_rows', 2) or 0),
+        packed_length_bucket=int(getattr(settings, 'packed_length_bucket', 0) or 0),
         stream_first_preempt=bool(getattr(settings, 'stream_first_preempt', True)),
         cudagraph_skip_dynamic_graphs=settings.cudagraph_skip_dynamic_graphs,
         cuda_memory_trim_after_batch=settings.cuda_memory_trim_after_batch,
+        cuda_memory_trim_idle_delay_s=float(getattr(settings, 'cuda_memory_trim_idle_delay_s', 0.0) or 0.0),
         warmup_on_startup=settings.warmup_on_startup,
         sample_rate=settings.sample_rate,
         poll_interval_ms=settings.frontend_poll_interval_ms,
@@ -1137,12 +1140,18 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
         settings.sdpa_prefer_cudnn = payload.sdpa_prefer_cudnn
     if payload.packed_cfg is not None:
         settings.packed_cfg = payload.packed_cfg
+    if payload.cuda_graph_max_rows is not None:
+        settings.cuda_graph_max_rows = payload.cuda_graph_max_rows
+    if payload.packed_length_bucket is not None:
+        settings.packed_length_bucket = payload.packed_length_bucket
     if payload.stream_first_preempt is not None:
         settings.stream_first_preempt = payload.stream_first_preempt
     if payload.cudagraph_skip_dynamic_graphs is not None:
         settings.cudagraph_skip_dynamic_graphs = payload.cudagraph_skip_dynamic_graphs
     if payload.cuda_memory_trim_after_batch is not None:
         settings.cuda_memory_trim_after_batch = payload.cuda_memory_trim_after_batch
+    if payload.cuda_memory_trim_idle_delay_s is not None:
+        settings.cuda_memory_trim_idle_delay_s = payload.cuda_memory_trim_idle_delay_s
     if payload.warmup_on_startup is not None:
         settings.warmup_on_startup = payload.warmup_on_startup
     if payload.poll_interval_ms is not None:

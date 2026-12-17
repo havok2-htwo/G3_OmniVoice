@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { FormEvent } from "react";
 
 import {
   apiFetch,
@@ -62,7 +62,7 @@ import {
   type MingDeliveryDraft,
 } from "../shared/mingDelivery";
 import { ActiveModelPanel } from "./ActiveModelPanel";
-import { ServedModelsPanel } from "./ServedModelsPanel";
+import { omnivoiceCatalog, omnivoiceFields, omnivoiceSaved, omnivoiceStates } from "./servedModels";
 import { DataGenerationPanel } from "./DataGenerationPanel";
 import { SettingsFields, pickFields } from "./EngineSettingsFields";
 import { ModelPicker } from "./ModelPicker";
@@ -70,6 +70,8 @@ import { TrainingPanel } from "./TrainingPanel";
 import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
 import { PerfPanel, clearPerfHistory, gpuTitle, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
 import { ToastHost, toast } from "../Toasts";
+import { AdminHeader, AuthFrame, TabBar, gpuChipText, useHashTab, type StateBadge } from "../AdminChrome";
+import { ServedModelsPanel, servedModelsChip, servedStateBadge, type ServedEntry } from "../ServedModelsPanel";
 
 const TABS = [
   { id: "dashboard", label: "Dashboard" },
@@ -86,10 +88,13 @@ const TABS = [
 ] as const;
 type AdminTab = (typeof TABS)[number]["id"];
 const FINETUNE_TABS: AdminTab[] = ["data-generation", "training"];
-
-function tabFromHash(): AdminTab {
-  const id = window.location.hash.replace(/^#/, "");
-  return (TABS.find((tab) => tab.id === id)?.id ?? "dashboard") as AdminTab;
+/** Engines whose loaded_models the admin edits (several models at once); the others serve their one model. */
+const MULTI_MODEL_ENGINES = new Set(["omnivoice"]);
+const SERVED_SAVED_TOAST = "Saved. Added models load, removed ones unload and changed ones reload in the background; the others keep serving.";
+/** Device column label: the device list's label without the memory suffix ("GPU 1 · RTX 2070 SUPER (8 GB)"). */
+function shortDeviceLabel(devices: RuntimeDeviceInfo[], id: string) {
+  const label = devices.find((device) => device.id === id)?.label || id;
+  return label.replace(/\s*\([^)]*\)\s*$/, "") || label;
 }
 
 // Stable module-level notifiers (children keep them in useCallback deps without re-running effects).
@@ -373,10 +378,10 @@ export function AdminApp() {
   // The loaded model the model actions (Preload, Warmup, Reload, Unload) act on.
   const [opsModel, setOpsModel] = useState("");
   const [servedModelsSaving, setServedModelsSaving] = useState(false);
+  const [servedModelsDirty, setServedModelsDirty] = useState(false);
   const [quickVoice, setQuickVoice] = useState("");
   // True once the admin picked another model: only then a settings save may send default_model.
   const [defaultModelPicked, setDefaultModelPicked] = useState(false);
-  const [adminTab, setAdminTabState] = useState<AdminTab>(() => tabFromHash());
   const [quickText, setQuickText] = useState("Hallo! Das ist ein kurzer Test der Streaming-Ausgabe. Der zweite Satz kommt gleich hinterher.");
   const [quickLanguage, setQuickLanguage] = useState("Auto");
   const [quickInstructions, setQuickInstructions] = useState("");
@@ -516,17 +521,6 @@ export function AdminApp() {
     void refreshApiKeys();
     void initialLoad();
   }, [loggedIn]);
-
-  // Hash routing: #dashboard, #playground, ... (unknown -> dashboard).
-  useEffect(() => {
-    const onHash = () => setAdminTabState(tabFromHash());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-  const setAdminTab = useCallback((tab: AdminTab) => {
-    setAdminTabState(tab);
-    if (window.location.hash !== `#${tab}`) window.history.replaceState(null, "", `#${tab}`);
-  }, []);
 
   // Performance graph: one feed for the whole app, so the history keeps filling on every tab.
   const fetchPerf = useCallback((signal: AbortSignal) => apiFetch<PerfSnapshot>("/api/admin/perf", { signal }), []);
@@ -901,6 +895,9 @@ export function AdminApp() {
   const quickRequestLanguage = quickReadsLanguage ? quickLanguage : "Auto";
   // Same rule as finetune_supported in the backend's engines.py; no engine list carries it.
   const finetuneSupported = activeEngineId === "omnivoice" || activeEngineId === "mock";
+  const visibleTabs = TABS.filter((tab) => finetuneSupported || !FINETUNE_TABS.includes(tab.id));
+  // Hash routing (#dashboard, #models, ...); a hidden or unknown tab falls back to Dashboard.
+  const [adminTab, setAdminTab] = useHashTab(visibleTabs.map((tab) => tab.id));
   const libraryVoices = customVoices;
   const settingsFieldContext = { voiceOptions: defaultVoiceOptions, devices: runtimeDeviceOptions, vllmModels, vllmLoading: vllmModelsLoading };
 
@@ -924,10 +921,6 @@ export function AdminApp() {
     setQuickModel((current) => (models.includes(current) ? current : defaultModel));
     setOpsModel((current) => (models.includes(current) ? current : defaultModel));
   }, [loadedModelIds, snapshot?.settings.default_model]);
-
-  useEffect(() => {
-    if (activeEngineId && !finetuneSupported && FINETUNE_TABS.includes(adminTab)) setAdminTab("dashboard");
-  }, [activeEngineId, finetuneSupported, adminTab, setAdminTab]);
 
   useEffect(() => {
     if (!adminKey || mustChange || !activeEngineId) return;
@@ -1337,23 +1330,8 @@ export function AdminApp() {
     }
   }
 
-  async function handleSetOpsModelAsDefault(modelId: string) {
-    if (!adminKey || !modelId) return;
-    try {
-      const updated = await apiFetch<ServerSettings>("/api/admin/settings", { method: "PUT", adminKey, body: { default_model: modelId } });
-      // Only the model was saved: other unsaved edits stay in the draft.
-      setDefaultModelPicked(false);
-      patchDraft({ default_model: updated.default_model });
-      setSavedSettings((current) => (current ? { ...current, default_model: updated.default_model } : current));
-      if (savedSettingsRef.current) savedSettingsRef.current = { ...savedSettingsRef.current, default_model: updated.default_model };
-      setMessage("Default model saved.");
-    } catch (saveError) {
-      setError(`Could not save the default model: ${errorText(saveError, "unknown error")}`);
-    }
-  }
-
   async function handleSaveServedModels(entries: LoadedModelEntry[], defaultModel: string) {
-    if (!adminKey) return;
+    if (!adminKey) throw new Error("Not logged in.");
     setServedModelsSaving(true);
     try {
       const updated = await apiFetch<ServerSettings>("/api/admin/settings", {
@@ -1368,9 +1346,11 @@ export function AdminApp() {
       setSavedSettings((current) => (current ? { ...current, ...served } : current));
       if (savedSettingsRef.current) savedSettingsRef.current = { ...savedSettingsRef.current, ...served };
       await loadSnapshot(adminKey);
-      setMessage("Served models saved; added or changed models are loading.");
+      setMessage(SERVED_SAVED_TOAST);
     } catch (saveError) {
-      setError(`Could not save the served models: ${errorText(saveError, "unknown error")}`);
+      setError(`Could not save the models: ${errorText(saveError, "unknown error")}`);
+      // The panel keeps the admin's draft when the save fails.
+      throw saveError;
     } finally {
       setServedModelsSaving(false);
     }
@@ -1769,24 +1749,7 @@ export function AdminApp() {
     resetSession(false);
   }
 
-  function onTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
-    const visible = visibleTabs;
-    const index = visible.findIndex((tab) => tab.id === adminTab);
-    let next = index;
-    if (event.key === "ArrowRight") next = (index + 1) % visible.length;
-    else if (event.key === "ArrowLeft") next = (index - 1 + visible.length) % visible.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = visible.length - 1;
-    else return;
-    event.preventDefault();
-    const id = visible[next].id;
-    setAdminTab(id);
-    window.requestAnimationFrame(() => document.getElementById(`tab-${id}`)?.focus());
-  }
-
-  const visibleTabs = TABS.filter((tab) => finetuneSupported || !FINETUNE_TABS.includes(tab.id));
   const settingsDirty = settingsChanges(settingsDraft, savedSettings);
-  const keyCount = apiKeys?.length ?? 0;
   const serviceGpus = (perfLatest?.gpus ?? []).filter((gpu) => gpu.used_by_service);
 
   if (bootLoading) {
@@ -1799,11 +1762,9 @@ export function AdminApp() {
 
   if (!adminKey) {
     return (
-      <div className="gate-shell">
+      <>
         <ToastHost />
-        <main className="panel gate-panel" aria-labelledby="login-title">
-          <p className="eyebrow">G3 GPU service · Admin</p>
-          <h1 id="login-title">G3 OmniVoice</h1>
+        <AuthFrame service="G3 OmniVoice" title="G3 OmniVoice" titleId="login-title">
           <form className="form-stack" onSubmit={(event) => void handleAuthenticate(event)}>
             <label>
               Username
@@ -1823,18 +1784,16 @@ export function AdminApp() {
               </button>
             </div>
           </form>
-        </main>
-      </div>
+        </AuthFrame>
+      </>
     );
   }
 
   if (mustChange) {
     return (
-      <div className="gate-shell">
+      <>
         <ToastHost />
-        <main className="panel gate-panel" aria-labelledby="pw-title">
-          <p className="eyebrow">G3 GPU service · Admin</p>
-          <h1 id="pw-title">Set a new password</h1>
+        <AuthFrame service="G3 OmniVoice" title="Set a new password" titleId="pw-title">
           <p className="dim">Signed in as {currentUser || "admin"}. Choose a new password (at least 8 characters) to continue.</p>
           <form className="form-stack" onSubmit={(event) => void handleChangePassword(event)}>
             <input type="text" autoComplete="username" value={currentUser || "admin"} readOnly hidden />
@@ -1847,8 +1806,8 @@ export function AdminApp() {
               <button className="ghost-button" type="button" onClick={() => void handleLogout()}>Log out</button>
             </div>
           </form>
-        </main>
-      </div>
+        </AuthFrame>
+      </>
     );
   }
 
@@ -1874,13 +1833,26 @@ export function AdminApp() {
   const overview = snapshot.overview;
   const switchFailed = engineList?.switch.state === "failed";
   const modelLoaded = activeEngine ? activeEngine.loaded : snapshot.models.some((model) => model.loaded);
-  const stateBadge = engineSwitchRunning
-    ? { cls: "warn", label: "Loading", title: "An engine switch or model load is running." }
-    : switchFailed
-      ? { cls: "danger", label: "Error", title: engineList?.switch.error || "The last engine switch failed." }
-      : modelLoaded
-        ? { cls: "ok", label: "Ready", title: "The model is loaded." }
-        : { cls: "plain", label: "Idle · model unloaded", title: "The model loads with the next request or with Preload." };
+  // The served-models view: OmniVoice edits loaded_models; a one-model engine serves just its own model.
+  const multiModel = MULTI_MODEL_ENGINES.has(activeEngineId ?? "");
+  const servedSaved = omnivoiceSaved(snapshot.settings);
+  const servedCatalog = omnivoiceCatalog(selectableModels, servedSaved, modelDownloads);
+  const servedStates = omnivoiceStates(snapshot.settings);
+  const stateBadge: StateBadge = switchFailed && !engineSwitchRunning
+    ? { tone: "danger", label: "Error", title: engineList?.switch.error || "The last engine switch failed." }
+    : multiModel
+      ? servedStateBadge(servedStates, engineSwitchRunning)
+      : engineSwitchRunning
+        ? { tone: "warn", label: "Loading", title: "An engine switch or model load is running." }
+        : modelLoaded
+          ? { tone: "ok", label: "Ready", title: "The model is loaded." }
+          : { tone: "plain", label: "Idle", title: "No model in memory; the next request loads it" };
+  const modelsChip = multiModel
+    ? servedModelsChip(servedSaved, servedCatalog, servedStates)
+    : overview.active_model
+      ? { text: overview.active_model, title: `${activeEngine?.label ?? activeEngineId ?? ""}: ${modelLoaded ? "ready" : "idle"}` }
+      : null;
+  const gpuChip = gpuChipText(perfLatest);
   const gpuText = serviceGpus.length ? serviceGpus.map(gpuTitle).join(", ") : perfLatest ? "CPU" : "—";
   const runtimeVram =
     overview.gpu_memory_total_mb > 0
@@ -1898,7 +1870,7 @@ export function AdminApp() {
         </div>
         <div className="card">
           <span className="card-label">State</span>
-          <span><span className={`badge ${stateBadge.cls}`} title={stateBadge.title}>{stateBadge.label}</span></span>
+          <span><span className={`badge ${stateBadge.tone}`} title={stateBadge.title}>{stateBadge.label}</span></span>
           <span className="card-sub">Queue {formatNumber(overview.queue_depth)} · active {formatNumber(overview.active_requests)}</span>
         </div>
         <div className="card">
@@ -2195,18 +2167,34 @@ export function AdminApp() {
       ) : (
         <section className="panel"><div className="state"><span className="spinner" />Loading engines…</div></section>
       )}
+      {activeEngine && multiModel ? (
+        <ServedModelsPanel
+          intro={
+            <>
+              Only the loaded models are offered to clients; a request for any other model is refused, never loaded. A
+              request without a model uses the default. A model can run with its own settings (another GPU or precision,
+              say) under Overrides. Save and apply loads added models, unloads removed ones and reloads a model whose
+              settings changed; the others keep serving. Model directory <span className="mono">{savedSettings?.model_directory || snapshot.settings.model_directory || "—"}</span>.
+            </>
+          }
+          catalog={servedCatalog}
+          saved={servedSaved}
+          states={servedStates}
+          fields={omnivoiceFields(snapshot.settings, runtimeDeviceOptions)}
+          deviceLabel={(id) => shortDeviceLabel(runtimeDeviceOptions, id)}
+          busy={servedModelsSaving}
+          locked={engineSwitchRunning}
+          actionBusy={modelDownloadAction && modelDownloadAction.kind !== "refresh" ? { id: modelDownloadAction.modelId, kind: modelDownloadAction.kind } : null}
+          onApply={(entries: ServedEntry[], defaultModel: string) => handleSaveServedModels(entries as LoadedModelEntry[], defaultModel)}
+          onDownload={(modelId) => void startModelDownload(modelId, { model_id: modelId })}
+          onDelete={(modelId) => void handleModelDelete(modelId)}
+          onRefresh={() => void handleModelDownloadRefresh()}
+          refreshing={modelDownloadAction?.kind === "refresh"}
+          onDirtyChange={setServedModelsDirty}
+        />
+      ) : null}
       {activeEngine ? (
         <fieldset className="switch-lock" disabled={engineSwitchRunning}>
-          {activeEngine.id === "omnivoice" ? (
-            <ServedModelsPanel
-              settings={snapshot.settings}
-              models={selectableModels}
-              downloads={modelDownloads}
-              devices={runtimeDeviceOptions}
-              saving={servedModelsSaving}
-              onSave={(entries, defaultModel) => void handleSaveServedModels(entries, defaultModel)}
-            />
-          ) : null}
           <ActiveModelPanel
             engine={activeEngine}
             snapshot={snapshot}
@@ -2217,8 +2205,8 @@ export function AdminApp() {
             memoryBusy={memoryCleanupBusy}
             cacheRefreshing={modelDownloadAction?.kind === "refresh"}
             downloadingId={modelDownloadAction?.kind === "download" ? modelDownloadAction.modelId : null}
+            fileActions={!multiModel}
             onPickModel={setOpsModel}
-            onSetDefault={(modelId) => void handleSetOpsModelAsDefault(modelId)}
             onOperation={(kind) => void handleModelOperation(kind)}
             onDownload={(modelId) => void startModelDownload(modelId, { model_id: modelId })}
             onDelete={(modelId) => void handleModelDelete(modelId)}
@@ -2584,56 +2572,33 @@ export function AdminApp() {
     <>
       <ToastHost />
       <div className="shell">
-        <header className="app-header">
-          <div className="titles">
-            <p className="eyebrow">G3 GPU service · Admin</p>
-            <h1>G3 OmniVoice</h1>
-            <div className="status-strip">
-              <span className={`badge ${stateBadge.cls}`} title={stateBadge.title}>{stateBadge.label}</span>
-              <span className="chip"><span className="card-label">Model</span><span className="value" title={overview.active_model || undefined}>{overview.active_model || "None"}</span></span>
-              <span className="chip"><span className="card-label">GPU</span><span className="value" title={gpuText}>{gpuText}</span></span>
-              <button type="button" className="chip chip-button" onClick={() => setAdminTab("api-keys")} title="Manage API keys">
-                <span className="card-label">API</span>
-                {apiKeys === null ? <span className="value">—</span> : <span className={`badge ${keyCount ? "ok" : "warn"}`}>{keyCount ? "Protected" : "Open"}</span>}
-              </button>
-            </div>
-          </div>
-          <div className="actions">
-            <a className="button-link ghost" href="/docs" target="_blank" rel="noreferrer">API docs</a>
-            <button className="ghost-button" type="button" onClick={() => void handleLogout()}>Log out</button>
-          </div>
-        </header>
+        <AdminHeader
+          service="G3 OmniVoice"
+          state={stateBadge}
+          models={modelsChip}
+          gpu={gpuChip}
+          apiKeyCount={apiKeys === null ? null : apiKeys.length}
+          onLogout={() => void handleLogout()}
+        />
 
-        <nav className="tab-bar" role="tablist" aria-label="Sections">
-          {visibleTabs.map((tab) => {
-            const selected = tab.id === adminTab;
-            return (
-              <button
-                key={tab.id}
-                id={`tab-${tab.id}`}
-                type="button"
-                role="tab"
-                className="tab-button"
-                aria-selected={selected}
-                aria-controls={`panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setAdminTab(tab.id)}
-                onKeyDown={onTabKeyDown}
-              >
-                {tab.label}
-                {tab.id === "settings" && settingsDirty.length ? <span className="tab-dot" aria-label="unsaved changes" /> : null}
-              </button>
-            );
-          })}
-        </nav>
+        <TabBar
+          tabs={visibleTabs.map((tab) => ({
+            id: tab.id,
+            label: tab.label,
+            dirty: (tab.id === "settings" && settingsDirty.length > 0) || (tab.id === "models" && servedModelsDirty),
+          }))}
+          active={adminTab}
+          onSelect={setAdminTab}
+        />
 
         {liveReconnecting ? <div className="banner warn" role="status">Live updates reconnecting…</div> : null}
 
-        <main className="tab-main" role="tabpanel" id={`panel-${adminTab}`} aria-labelledby={`tab-${adminTab}`}>
+        <main className="tab-panel" role="tabpanel" id={`panel-${adminTab}`} aria-labelledby={`tab-${adminTab}`}>
           {adminTab === "dashboard" ? dashboardTab : null}
           {adminTab === "playground" ? playgroundTab : null}
           {adminTab === "voices" ? voicesTab : null}
-          {adminTab === "models" ? modelsTab : null}
+          {/* Kept mounted: an unsaved Models draft survives a look at another tab and keeps the tab's dot. */}
+          <div className="tab-panel" hidden={adminTab !== "models"}>{modelsTab}</div>
           {adminTab === "settings" ? settingsTab : null}
           {adminTab === "benchmark" ? benchmarkTab : null}
           {adminTab === "data-generation" && finetuneSupported ? <DataGenerationPanel adminKey={adminKey} voices={voices} onMessage={setMessage} onError={setError} /> : null}

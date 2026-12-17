@@ -4,15 +4,24 @@
  */
 
 /* ---------- page skeleton ---------- */
-.tab-main { display: grid; gap: var(--sp-5); min-width: 0; }
+/* Schema 2 rules that belong in g3-base.css (STANDARD.md section 6); kept here until the shared copy carries them.
+   They stop the header chips and the tab bar from widening the page on a phone. */
+.shell > * { min-width: 0; }
+.app-header .titles { min-width: 0; max-width: 100%; }
+.status-strip { min-width: 0; max-width: 100%; }
+.tab-panel { display: grid; gap: var(--sp-5); align-content: start; min-width: 0; }
+.tab-panel[hidden] { display: none; }
+.panel-actions { margin-left: auto; }
+
 .tab-grid { align-items: start; }
 .span-all { grid-column: 1 / -1; }
 
-.gate-shell, .landing-shell {
+/* AuthFrame (login, first setup, password change) and the landing page: one centred panel. */
+.auth-frame, .landing-shell {
   min-height: 100vh; display: grid; place-items: center;
   padding: var(--sp-6) var(--sp-4);
 }
-.gate-panel, .landing-panel { width: min(420px, 100%); }
+.auth-panel { width: min(440px, 100%); }
 .landing-panel { width: min(560px, 100%); }
 .form-stack { display: grid; gap: var(--sp-4); }
 

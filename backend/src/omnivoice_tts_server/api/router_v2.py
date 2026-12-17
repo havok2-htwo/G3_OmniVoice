@@ -1157,8 +1157,24 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
     previous_tuned = tuned_values(settings)
     previous_loaded = loaded_entries(settings)
 
-    if payload.loaded_models is not None or payload.default_model is not None:
-        entries, default = _requested_loaded_models(settings, payload)
+    # Check everything that can refuse the PUT before the first value is set: a refused save changes nothing.
+    requested_models = (
+        _requested_loaded_models(settings, payload)
+        if payload.loaded_models is not None or payload.default_model is not None else None
+    )
+    preferred_device = attention_implementation = torch_dtype = None
+    try:
+        if payload.preferred_device is not None:
+            preferred_device = normalize_runtime_device(payload.preferred_device)
+        if payload.attention_implementation is not None:
+            attention_implementation = normalize_attention_implementation(payload.attention_implementation)
+        if payload.torch_dtype is not None:
+            torch_dtype = normalize_torch_dtype(payload.torch_dtype)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    if requested_models is not None:
+        entries, default = requested_models
         settings.loaded_models = entries
         settings.active_model = default
         store.active_model = default
@@ -1186,23 +1202,14 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
         store.max_queue_size = payload.queue_limit
     if payload.allow_model_downloads is not None:
         settings.allow_model_downloads = payload.allow_model_downloads
-    if payload.preferred_device is not None:
-        try:
-            settings.preferred_device = normalize_runtime_device(payload.preferred_device)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if payload.attention_implementation is not None:
-        try:
-            settings.attention_implementation = normalize_attention_implementation(payload.attention_implementation)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if preferred_device is not None:
+        settings.preferred_device = preferred_device
+    if attention_implementation is not None:
+        settings.attention_implementation = attention_implementation
     if payload.enable_flashinfer is not None:
         settings.enable_flashinfer = payload.enable_flashinfer
-    if payload.torch_dtype is not None:
-        try:
-            settings.torch_dtype = normalize_torch_dtype(payload.torch_dtype)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if torch_dtype is not None:
+        settings.torch_dtype = torch_dtype
     if payload.compile_model is not None:
         settings.compile_model = payload.compile_model
     if payload.compile_cudagraphs is not None:
@@ -1330,11 +1337,6 @@ def _requested_loaded_models(settings: Any, payload: ServerSettingsUpdateRequest
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         if not entries:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='loaded_models needs at least one model')
-        if spec is not None and not spec.native_model_ids and [entry['id'] for entry in entries] != [entry['id'] for entry in current]:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f'{spec.label} serves one model; loaded_models can be changed on OmniVoice.',
-            )
     else:
         entries = [dict(entry) for entry in current]
     keys: set[str] = set()
@@ -1358,6 +1360,16 @@ def _requested_loaded_models(settings: Any, payload: ServerSettingsUpdateRequest
                 entry['attention_implementation'] = normalize_attention_implementation(entry['attention_implementation'])
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{entry['id']}: {exc}") from exc
+    # Ming, Audio8 and Phonon serve one model, and what is saved meanwhile is OmniVoice's own list: changed ids or
+    # per-model settings would be dropped silently, so they are refused (the order alone is no change).
+    if (
+        payload.loaded_models is not None and spec is not None and not spec.native_model_ids
+        and sorted(entries, key=lambda entry: entry['id']) != sorted(current, key=lambda entry: entry['id'])
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'{spec.label} serves one model; loaded_models and their settings can be changed on OmniVoice.',
+        )
     ids = [entry['id'] for entry in entries]
     default = payload.default_model
     if default is None:

@@ -331,14 +331,44 @@ def test_a_public_request_for_an_unloaded_model_is_404_and_loads_nothing(route) 
         client.__exit__(None, None, None)
 
 
+class _RenderProbe(RecordingSynthesizer):
+    """Records what was rendered: the request's model and task type."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rendered: list[tuple[str | None, str]] = []
+
+    async def render_batch(self, items):
+        self.rendered.extend((item.request.model, getattr(item.request.task_type, 'value', item.request.task_type)) for item in items)
+        return await super().render_batch(items)
+
+
 def test_genesis3_request_and_old_aliases_keep_working() -> None:
+    """Genesis3 sends OmniVoice-Base with task_type Base and a saved voice; old pages send AutoVoice, tts-1 or nothing.
+    All render on a loaded checkpoint (the aliases share the default's) with the task they always had, never a 4xx."""
+    from test_model_selection import _add_voice
+
     client = _client()
     try:
-        for model in (OMNIVOICE_BASE_ALIAS, OMNIVOICE_AUTO_ALIAS, 'tts-1', ''):
-            response = client.post('/v1/audio/speech', json={
-                'input': 'Hallo.', 'model': model, 'voice': 'Auto Voice', 'task_type': 'Base' if model.endswith('Base') else None,
-            })
-            assert response.status_code in (200, 400, 422) and response.status_code != 404, (model, response.text)
+        probe = _RenderProbe()
+        client.app.state.synthesizer = probe
+        client.app.state.queue_service.synthesizer = probe
+        voice = _add_voice(client)
+        cases = [
+            ({'model': OMNIVOICE_BASE_ALIAS, 'voice': voice, 'task_type': 'Base'}, (OMNIVOICE_BASE_ALIAS, 'Base')),
+            ({'model': OMNIVOICE_AUTO_ALIAS, 'voice': 'Auto Voice'}, (OMNIVOICE_AUTO_ALIAS, None)),
+            # A generic or empty model reaches the runtime as None: the server's default model.
+            ({'model': 'tts-1', 'voice': 'Auto Voice'}, (None, 'CustomVoice')),
+            ({'model': '', 'voice': 'Auto Voice'}, (None, 'CustomVoice')),
+            ({'voice': voice, 'task_type': 'Base'}, (OMNIVOICE_BASE_ALIAS, 'Base')),
+        ]
+        for body, expected in cases:
+            probe.rendered.clear()
+            response = client.post('/v1/audio/speech', json={'input': 'Hallo.', **body})
+            assert response.status_code == 200, (body, response.text)
+            assert response.headers['content-type'].startswith('audio/'), body
+            assert probe.rendered and set(probe.rendered) == {expected}, (body, probe.rendered)
+        assert client.app.state.settings.loaded_models == [{'id': OMNIVOICE_BASE_ALIAS}]
     finally:
         client.__exit__(None, None, None)
 
@@ -410,3 +440,52 @@ def test_admin_model_actions_act_on_loaded_models_only() -> None:
         assert client.post('/api/admin/models/preload', json={'model': OMNIVOICE_BASE_ALIAS}).status_code == 200
     finally:
         client.__exit__(None, None, None)
+
+
+def test_a_refused_admin_put_changes_no_served_model() -> None:
+    """Every check runs before the first value is set: a 400 leaves loaded_models, the default and /v1/models alone."""
+    client = _client()
+    try:
+        probe = _ApplyProbe()
+        client.app.state.synthesizer = probe
+        client.app.state.queue_service.synthesizer = probe
+        settings = client.app.state.settings
+        before = (list(settings.loaded_models), settings.active_model, settings.torch_dtype, settings.preferred_device)
+        for bad in ({'torch_dtype': 'bogus'}, {'preferred_device': 'gpu-two'}, {'attention_implementation': 'nope'}):
+            response = client.put('/api/admin/settings', json={
+                'loaded_models': [{'id': OMNIVOICE_BASE_ALIAS}, {'id': FT_A}], 'default_model': FT_A, **bad,
+            })
+            assert response.status_code == 400, (bad, response.text)
+            assert (list(settings.loaded_models), settings.active_model, settings.torch_dtype, settings.preferred_device) == before
+            assert [entry['id'] for entry in client.get('/v1/models').json()['data']] == [OMNIVOICE_BASE_ALIAS]
+        assert probe.applies == 0
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_one_model_engines_refuse_changed_per_model_settings_instead_of_dropping_them() -> None:
+    """On Ming/Audio8/Phonon the saved list is OmniVoice's own baseline: a changed override would be lost, so it is a
+    409. The unchanged list (in any order) still saves."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from omnivoice_tts_server.api.router_v2 import _requested_loaded_models
+    from omnivoice_tts_server.domain.models import ServerSettingsUpdateRequest
+
+    settings = SimpleNamespace(
+        runtime_backend='ming', active_model=OMNIVOICE_BASE_ALIAS,
+        supported_models=[*ALL_ALIASES, FT_A],
+        loaded_models=[{'id': OMNIVOICE_BASE_ALIAS}, {'id': FT_A, 'torch_dtype': 'float16'}],
+    )
+    for changed in (
+        [{'id': OMNIVOICE_BASE_ALIAS}, {'id': FT_A, 'torch_dtype': 'bfloat16'}],
+        [{'id': OMNIVOICE_BASE_ALIAS, 'num_step': 16}, {'id': FT_A, 'torch_dtype': 'float16'}],
+        [{'id': OMNIVOICE_BASE_ALIAS}],
+    ):
+        with pytest.raises(HTTPException) as refused:
+            _requested_loaded_models(settings, ServerSettingsUpdateRequest(loaded_models=changed))
+        assert refused.value.status_code == 409, changed
+    same = [{'id': FT_A, 'torch_dtype': 'float16'}, {'id': OMNIVOICE_BASE_ALIAS}]
+    entries, default = _requested_loaded_models(settings, ServerSettingsUpdateRequest(loaded_models=same))
+    assert default == OMNIVOICE_BASE_ALIAS and sorted(entry['id'] for entry in entries) == [OMNIVOICE_BASE_ALIAS, FT_A]

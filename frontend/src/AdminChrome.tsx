@@ -1,8 +1,8 @@
-// G3 shared admin chrome (STANDARD.md schema 2, section 2): header block, status chips, tab bar, hash routing and the
-// login frame. Copy verbatim to frontend/src/AdminChrome.tsx in G3_EMBED, G3_RERANK, G3_WHISPER and G3_OmniVoice.
-// Do not edit per repo. The tab panels stay repo code:
+// G3 shared admin chrome (G3 admin UI standard, schema 2, section 2): header block, status chips, tab bar, hash
+// routing and the login frame. Copy verbatim to frontend/src/AdminChrome.tsx in G3_EMBED, G3_RERANK, G3_WHISPER and
+// G3_OmniVoice. Do not edit per repo. The tab panels stay repo code:
 //   <main role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="tab-panel">
-// Imports only from react and ./PerfPanel; must compile under React 18 and 19 types and target ES2020.
+// Styles come from g3-base.css only. Imports only from react and ./PerfPanel; React 18 and 19 types; ES2020.
 import { useCallback, useEffect, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { PerfSnapshot } from "./PerfPanel";
@@ -12,7 +12,7 @@ export type Tone = "ok" | "warn" | "danger" | "info" | "accent" | "plain";
 export type StateBadge = { tone: Tone; label: string; title?: string };
 
 function readHash(): string {
-  return window.location.hash.replace(/^#/, "");
+  return window.location.hash.replace(/^#\/?/, "");
 }
 
 function focusTab(id: string) {
@@ -54,6 +54,16 @@ export function gpuChipText(snapshot: PerfSnapshot | null): { text: string; titl
   return { text, title: text };
 }
 
+/** One header chip: label + value; the tooltip sits on the whole chip. */
+function Chip(props: { label: string; title?: string; children: ReactNode }) {
+  return (
+    <span className="chip" title={props.title}>
+      <span className="card-label">{props.label}</span>
+      <span className="value">{props.children}</span>
+    </span>
+  );
+}
+
 export function AdminHeader(props: {
   service: string; // "G3 Embed"
   state: StateBadge;
@@ -63,7 +73,7 @@ export function AdminHeader(props: {
   version?: string | null;
   onLogout: () => void;
   docsHref?: string; // default "/docs"
-}): ReactNode {
+}) {
   const { service, state, models, gpu, apiKeyCount, version, onLogout, docsHref = "/docs" } = props;
   return (
     <header className="app-header">
@@ -74,18 +84,12 @@ export function AdminHeader(props: {
           <span className={`badge ${state.tone}`} title={state.title}>
             {state.label}
           </span>
-          <span className="chip">
-            <span className="card-label">Models</span>
-            <span className="value" title={models ? models.title : undefined}>
-              {models ? models.text : "—"}
-            </span>
-          </span>
-          <span className="chip">
-            <span className="card-label">GPU</span>
-            <span className="value" title={gpu.title ?? gpu.text}>
-              {gpu.text}
-            </span>
-          </span>
+          <Chip label="Models" title={models ? models.title : undefined}>
+            {models ? models.text : "—"}
+          </Chip>
+          <Chip label="GPU" title={gpu.title ?? gpu.text}>
+            {gpu.text}
+          </Chip>
           <a className="chip" href="#api-keys" title="Manage API keys">
             <span className="card-label">API</span>
             {apiKeyCount === null ? (
@@ -94,19 +98,14 @@ export function AdminHeader(props: {
               <span className={`badge ${apiKeyCount > 0 ? "ok" : "warn"}`}>{apiKeyCount > 0 ? "Protected" : "Open"}</span>
             )}
           </a>
-          {version ? (
-            <span className="chip">
-              <span className="card-label">Version</span>
-              <span className="value">{version.startsWith("v") ? version : `v${version}`}</span>
-            </span>
-          ) : null}
+          {version ? <Chip label="Version">{version.startsWith("v") ? version : `v${version}`}</Chip> : null}
         </div>
       </div>
       <div className="actions">
         <a className="button-link ghost" href={docsHref} target="_blank" rel="noreferrer">
           API docs
         </a>
-        <button className="ghost-button" type="button" onClick={onLogout}>
+        <button type="button" className="ghost-button" onClick={onLogout}>
           Log out
         </button>
       </div>
@@ -118,9 +117,10 @@ export function TabBar(props: {
   tabs: ChromeTab[]; // already filtered (OmniVoice hides fine-tuning tabs)
   active: string;
   onSelect: (id: string, focus?: boolean) => void;
-}): ReactNode {
+}) {
   const { tabs, active, onSelect } = props;
 
+  // On phones the tab bar scrolls sideways: keep the selected tab in view.
   useEffect(() => {
     const element = document.getElementById(`tab-${active}`);
     if (element && typeof element.scrollIntoView === "function") element.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -128,7 +128,7 @@ export function TabBar(props: {
 
   function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
     const index = tabs.findIndex((tab) => tab.id === active);
-    let next = index;
+    let next: number;
     if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
     else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
     else if (event.key === "Home") next = 0;
@@ -164,8 +164,8 @@ export function TabBar(props: {
   );
 }
 
-/** Login, first setup and forced password change: eyebrow + h1 in one centred panel. */
-export function AuthFrame(props: { service: string; title: string; children: ReactNode; titleId?: string }): ReactNode {
+/** Login, first setup, forced password change and the boot states: eyebrow + h1 in one centred panel. */
+export function AuthFrame(props: { service: string; title: string; children: ReactNode; titleId?: string }) {
   const { service, title, children, titleId = "auth-title" } = props;
   return (
     <div className="auth-frame">

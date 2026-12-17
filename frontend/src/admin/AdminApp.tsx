@@ -1752,7 +1752,7 @@ export function AdminApp() {
   const settingsDirty = settingsChanges(settingsDraft, savedSettings);
   if (bootLoading) {
     return (
-      <div className="shell">
+      <div className="auth-frame">
         <div className="state" role="status"><span className="spinner" />Loading…</div>
       </div>
     );

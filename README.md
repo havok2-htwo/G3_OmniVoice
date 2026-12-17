@@ -141,6 +141,19 @@ npm run dev -- --port 5181
 
 The dev server proxies `/api` and `/v1` to `http://127.0.0.1:8091`.
 
+## Shared Admin UI Files
+
+These files are byte-identical in G3_EMBED, G3_RERANK, G3_WHISPER and G3_OmniVoice (G3 admin UI standard, schema 2).
+Never edit them in one repo only: change all four copies identically and check that `sha256sum */frontend/src/<file>`
+prints one hash per file.
+
+- `frontend/src/g3-base.css`, `frontend/src/perf.css`: tokens, base look, performance graph styles
+- `frontend/src/PerfPanel.tsx`, `frontend/src/ApiKeysPanel.tsx`, `frontend/src/Toasts.tsx`, `frontend/src/usePolling.ts`
+- `frontend/src/ServedModelsPanel.tsx` + `frontend/src/served-models.css`: the Models page core (download, delete,
+  Loaded/Default, per-model overrides, apply bar) and the header helpers `servedStateBadge` / `servedModelsChip`;
+  each repo maps its API into the component's types with a small adapter in repo code
+- backend `g3_gpu.py`
+
 ## Backend Dev
 
 ```powershell

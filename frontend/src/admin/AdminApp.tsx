@@ -68,7 +68,7 @@ import { SettingsFields, pickFields } from "./EngineSettingsFields";
 import { ModelPicker } from "./ModelPicker";
 import { TrainingPanel } from "./TrainingPanel";
 import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
-import { PerfPanel, clearPerfHistory, gpuTitle, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
+import { PerfPanel, clearPerfHistory, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
 import { ToastHost, toast } from "../Toasts";
 import { AdminHeader, AuthFrame, TabBar, gpuChipText, useHashTab, type StateBadge } from "../AdminChrome";
 import { ServedModelsPanel, servedModelsChip, servedStateBadge, type ServedEntry } from "../ServedModelsPanel";
@@ -1750,8 +1750,6 @@ export function AdminApp() {
   }
 
   const settingsDirty = settingsChanges(settingsDraft, savedSettings);
-  const serviceGpus = (perfLatest?.gpus ?? []).filter((gpu) => gpu.used_by_service);
-
   if (bootLoading) {
     return (
       <div className="shell">
@@ -1838,6 +1836,10 @@ export function AdminApp() {
   const servedSaved = omnivoiceSaved(snapshot.settings);
   const servedCatalog = omnivoiceCatalog(selectableModels, servedSaved, modelDownloads);
   const servedStates = omnivoiceStates(snapshot.settings);
+  // Model ids shown as their catalog label ("OmniVoice"), the raw id in the tooltip, like the Models panel.
+  const modelLabel = (id: string | null | undefined) =>
+    id ? servedCatalog.find((model) => model.id === id)?.label ?? modelDownloads.find((model) => model.id === id)?.label ?? id : "";
+  const activeModelId = overview.active_model || "";
   const stateBadge: StateBadge = switchFailed && !engineSwitchRunning
     ? { tone: "danger", label: "Error", title: engineList?.switch.error || "The last engine switch failed." }
     : multiModel
@@ -1850,10 +1852,9 @@ export function AdminApp() {
   const modelsChip = multiModel
     ? servedModelsChip(servedSaved, servedCatalog, servedStates)
     : overview.active_model
-      ? { text: overview.active_model, title: `${activeEngine?.label ?? activeEngineId ?? ""}: ${modelLoaded ? "ready" : "idle"}` }
+      ? { text: modelLabel(overview.active_model), title: `${modelLabel(overview.active_model)}: ${modelLoaded ? "ready" : "idle"}` }
       : null;
   const gpuChip = gpuChipText(perfLatest);
-  const gpuText = serviceGpus.length ? serviceGpus.map(gpuTitle).join(", ") : perfLatest ? "CPU" : "—";
   const runtimeVram =
     overview.gpu_memory_total_mb > 0
       ? `This service ${overview.gpu_process_memory_mb != null ? `${(overview.gpu_process_memory_mb / 1024).toFixed(1)} GB` : "—"} · card ${(overview.gpu_memory_used_mb / 1024).toFixed(1)} / ${(overview.gpu_memory_total_mb / 1024).toFixed(1)} GB`
@@ -1865,8 +1866,8 @@ export function AdminApp() {
       <div className="grid grid-auto summary-cards">
         <div className="card">
           <span className="card-label">Model</span>
-          <span className="card-value small" title={overview.active_model || undefined}>{overview.active_model || "None"}</span>
-          <span className="card-sub">{activeEngine?.label ?? activeEngineId ?? "—"}</span>
+          <span className="card-value small" title={activeModelId || undefined}>{modelLabel(activeModelId) || "None"}</span>
+          <span className="card-sub">{activeEngine?.label ?? activeEngineId ?? "—"}{activeModelId ? <> · <span className="mono">{activeModelId}</span></> : null}</span>
         </div>
         <div className="card">
           <span className="card-label">State</span>
@@ -1931,9 +1932,9 @@ export function AdminApp() {
           <div className="panel-head"><h2 id="runtime-title">Runtime</h2></div>
           <dl className="kv-list">
             <div><dt>Engine</dt><dd>{activeEngine?.label ?? activeEngineId ?? "—"}</dd></div>
-            <div><dt>Default model</dt><dd className="mono">{snapshot.settings.default_model || "—"}</dd></div>
+            <div><dt>Default model</dt><dd title={snapshot.settings.default_model || undefined}>{modelLabel(snapshot.settings.default_model) || "—"}</dd></div>
             <div><dt>Device</dt><dd>{selectedRuntimeDeviceLabel}</dd></div>
-            <div><dt>GPU</dt><dd>{gpuText}</dd></div>
+            <div><dt>GPU</dt><dd title={gpuChip.title}>{gpuChip.text}</dd></div>
             <div><dt>VRAM</dt><dd>{runtimeVram}</dd></div>
             <div><dt>GPU temperature</dt><dd>{overview.gpu_temperature_c != null ? `${overview.gpu_temperature_c} °C` : "—"}</dd></div>
             <div><dt>Output sample rate</dt><dd>{formatNumber(snapshot.settings.output_sample_rate ?? snapshot.settings.sample_rate)} Hz</dd></div>
@@ -2171,10 +2172,16 @@ export function AdminApp() {
         <ServedModelsPanel
           intro={
             <>
-              Only the loaded models are offered to clients; a request for any other model is refused, never loaded. A
-              request without a model uses the default. A model can run with its own settings (another GPU or precision,
-              say) under Overrides. Save and apply loads added models, unloads removed ones and reloads a model whose
-              settings changed; the others keep serving. Model directory <span className="mono">{savedSettings?.model_directory || snapshot.settings.model_directory || "—"}</span>.
+              <p>
+                Loaded models stay in memory and answer requests; a request for any other model is refused and loads
+                nothing. The default model answers requests that name no model. Overrides give one model its own settings
+                (another GPU or precision, say). Save and apply loads added models, unloads removed ones and reloads a model
+                whose overrides changed; the others keep serving.
+              </p>
+              <p>
+                Downloads go to the saved model directory{" "}
+                <span className="mono">{savedSettings?.model_directory || snapshot.settings.model_directory || "—"}</span>.
+              </p>
             </>
           }
           catalog={servedCatalog}
@@ -2199,6 +2206,7 @@ export function AdminApp() {
             engine={activeEngine}
             snapshot={snapshot}
             selectedModel={opsModel || settingsDraft.default_model}
+            modelLabel={modelLabel}
             download={modelDownloads.find((download) => download.id === (opsModel || settingsDraft.default_model))}
             deviceLabel={selectedRuntimeDeviceLabel}
             busy={modelOpsBusy || modelDownloadAction?.kind === "delete"}

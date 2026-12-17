@@ -39,7 +39,9 @@ export function ModelPicker({ list, target, switchRunning, downloadingId, onSele
     <section className="panel" aria-labelledby="model-picker-title">
       <div className="panel-head">
         <h2 id="model-picker-title">Engine</h2>
-        <button className="secondary-button" type="button" onClick={onRefresh} disabled={switchRunning}>Reload status</button>
+        <div className="button-row panel-actions">
+          <button className="secondary-button small-button" type="button" onClick={onRefresh} disabled={switchRunning}>Reload status</button>
+        </div>
         <p className="hint">{ENGINE_SELECT_HELP}</p>
       </div>
       {status.state !== "idle" ? (
@@ -96,7 +98,7 @@ export function ModelPicker({ list, target, switchRunning, downloadingId, onSele
                   Load {engine.label}? It has no voice profiles: clients that request a profile voice get 404.
                   <div className="button-row compact engine-card-confirm">
                     <button
-                      className="primary-button"
+                      className="primary-button small-button"
                       type="button"
                       disabled={switchRunning}
                       onClick={() => {
@@ -106,19 +108,19 @@ export function ModelPicker({ list, target, switchRunning, downloadingId, onSele
                     >
                       Load anyway
                     </button>
-                    <button className="ghost-button" type="button" onClick={() => setConfirmId("")}>Cancel</button>
+                    <button className="ghost-button small-button" type="button" onClick={() => setConfirmId("")}>Cancel</button>
                   </div>
                 </div>
               ) : null}
               {canLoad || engine.downloadable ? (
                 <div className="button-row compact">
                   {canLoad ? (
-                    <button type="button" onClick={() => requestLoad(engine)} disabled={switchRunning || !engine.available || confirmId === engine.id} title={ENGINE_SELECT_HELP}>
+                    <button className="small-button" type="button" onClick={() => requestLoad(engine)} disabled={switchRunning || !engine.available || confirmId === engine.id} title={ENGINE_SELECT_HELP}>
                       {switchRunning ? "Switching…" : "Load model"}
                     </button>
                   ) : null}
                   {engine.downloadable ? (
-                    <button className="secondary-button" type="button" onClick={() => onDownload(engine)} disabled={switchRunning || downloadingId === engine.id} title={DOWNLOAD_HELP}>
+                    <button className="secondary-button small-button" type="button" onClick={() => onDownload(engine)} disabled={switchRunning || downloadingId === engine.id} title={DOWNLOAD_HELP}>
                       {downloadingId === engine.id ? "Starting…" : engine.model_present ? "Download again" : "Download"}
                     </button>
                   ) : null}

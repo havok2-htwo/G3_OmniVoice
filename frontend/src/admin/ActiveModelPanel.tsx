@@ -39,10 +39,12 @@ function resolveModelPath(model: ModelDownloadStatus) {
 /** Model operations on a loaded model: only what can work on this engine. Download, delete, cache refresh and the default
  *  live in the shared Models panel when the engine serves several models (OmniVoice); a one-model engine keeps its
  *  file actions here (`fileActions`). */
-export function ActiveModelPanel({ engine, snapshot, selectedModel, download, deviceLabel, busy, memoryBusy, cacheRefreshing, downloadingId, fileActions, onPickModel, onOperation, onDownload, onDelete, onRefreshCache, onFreeMemory }: {
+export function ActiveModelPanel({ engine, snapshot, selectedModel, modelLabel, download, deviceLabel, busy, memoryBusy, cacheRefreshing, downloadingId, fileActions, onPickModel, onOperation, onDownload, onDelete, onRefreshCache, onFreeMemory }: {
   engine: EngineInfo;
   snapshot: DashboardSnapshot;
   selectedModel: string;
+  /** Display label of a model id ("OmniVoice" for k2-fsa/OmniVoice), as the Models panel shows it. */
+  modelLabel: (modelId: string) => string;
   download?: ModelDownloadStatus;
   deviceLabel: string;
   busy: boolean;
@@ -82,12 +84,12 @@ export function ActiveModelPanel({ engine, snapshot, selectedModel, download, de
     ? `This service ${formatMibAsGb(processMb)} · card ${formatMibAsGb(overview.gpu_memory_used_mb)} / ${formatMibAsGb(overview.gpu_memory_total_mb)}`
     : "—";
   const confirmUnload = () => {
-    if (window.confirm(`Unload model "${selectedModel}"?
+    if (window.confirm(`Unload model "${modelLabel(selectedModel)}"?
 
 Requests wait until it is loaded again (the next request or Preload loads it).`)) onOperation("unload");
   };
   const confirmDelete = () => {
-    if (window.confirm(`Delete cached model "${selectedModel}"?
+    if (window.confirm(`Delete cached model "${modelLabel(selectedModel)}"?
 
 It must be downloaded again before it can be loaded.`)) onDelete(selectedModel);
   };
@@ -103,11 +105,11 @@ It must be downloaded again before it can be loaded.`)) onDelete(selectedModel);
       </div>
       {models.length > 1 ? (
         <div className="field-grid four">
-          <label>Model<select value={selectedModel} onChange={(event) => onPickModel(event.target.value)}>{models.map((model) => <option key={model} value={model}>{model}</option>)}</select><span className="hint">{HELP.modelSelect}</span></label>
+          <label>Model<select value={selectedModel} onChange={(event) => onPickModel(event.target.value)}>{models.map((model) => <option key={model} value={model}>{modelLabel(model)}</option>)}</select><span className="hint">{HELP.modelSelect}</span></label>
         </div>
       ) : null}
       <dl className="kv-list">
-        <div><dt>Model</dt><dd className="mono">{selectedModel || "—"}</dd></div>
+        <div><dt>Model</dt><dd>{selectedModel ? <>{modelLabel(selectedModel)}{modelLabel(selectedModel) !== selectedModel ? <> <span className="mono dim">{selectedModel}</span></> : null}</> : "—"}</dd></div>
         <div><dt>Storage</dt><dd className="mono">{download ? resolveModelPath(download) : engine.model_dir || "—"}</dd></div>
         <div><dt>Size</dt><dd>{download ? formatModelSize(download) : "—"}</dd></div>
         <div><dt>Runtime</dt><dd title={deviceLabel}>{[engine.id, usesGpu ? deviceLabel : null, hasDtype ? settings.torch_dtype : null].filter(Boolean).join(" · ")}</dd></div>

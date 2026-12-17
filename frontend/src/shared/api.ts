@@ -76,9 +76,35 @@ export interface JobRecord {
   error_message?: string | null;
 }
 
+/** One entry of loaded_models: a model the server loads and serves, with its own settings (a missing key = global). */
+export interface LoadedModelEntry {
+  id: string;
+  [override: string]: string | number | boolean;
+}
+
+/** A loaded_models entry as it is in memory now. */
+export interface LoadedModelState {
+  id: string;
+  state: "unloaded" | "loading" | "ready" | "failed" | string;
+  loaded: boolean;
+  default: boolean;
+  device?: string | null;
+  torch_dtype?: string | null;
+  attention_backend?: string | null;
+  attention_backend_note?: string | null;
+  vram_mb?: number | null;
+  load_ms?: number | null;
+  error?: string | null;
+}
+
 export interface ServerSettings {
   model_directory: string;
   default_model: string;
+  /** The models this server loads and serves, default first. Saved on its own (Models tab), not with the form. */
+  loaded_models?: LoadedModelEntry[];
+  /** The keys a loaded_models entry may set for its own model. */
+  model_override_fields?: string[];
+  model_states?: LoadedModelState[];
   default_voice: string;
   whisper_base_url?: string | null;
   whisper_path: string;

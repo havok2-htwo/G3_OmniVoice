@@ -1,11 +1,11 @@
 import { formatMibAsGb, type DashboardSnapshot, type EngineInfo, type ModelDownloadStatus } from "../shared/api";
 
 const HELP = {
-  modelSelect: "Checkpoint of this engine for Preload, Warmup, Reload and the default. The default for the next server start changes only after Save as default.",
+  modelSelect: "Loaded model for Preload, Warmup, Reload and Unload. Which models are loaded is set under Served models.",
   preload: "Loads the selected model into memory without a test run.",
   warmup: "Runs a short test generation so CUDA kernels and caches are ready.",
-  reload: "Unloads and loads the selected model again. Needed after dtype, compile or graph changes.",
-  unload: "Removes the model from memory and empties the CUDA cache as far as possible.",
+  reload: "Unloads and loads the selected model again (only this one). Needed after dtype, compile or graph changes.",
+  unload: "Removes the selected model from memory until its next request; the other loaded models keep serving.",
   freeMemory: "Releases unused VRAM. OmniVoice stays loaded; Ming and Audio8 close while idle and load again with the next request.",
   saveDefault: "Saves the selected model as the default for new requests and server starts.",
   refreshCache: "Reads the local model cache again.",
@@ -58,7 +58,8 @@ export function ActiveModelPanel({ engine, snapshot, selectedModel, download, de
 }) {
   const settings = snapshot.settings;
   const overview = snapshot.overview;
-  const models = snapshot.selectable_models;
+  // Model actions act on loaded models only (Served models decides which).
+  const models = snapshot.models.map((model) => model.model_id);
   const fields = engine.settings_fields;
   // An engine without a device setting runs on the CPU, so nothing of it sits in VRAM.
   const usesGpu = fields.includes("preferred_device");

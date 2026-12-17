@@ -36,6 +36,7 @@ import {
   type RuntimeDeviceInfo,
   type RuntimeDeviceListResponse,
   type SeedEngine,
+  type LoadedModelEntry,
   type ServerSettings,
   type SynthStreamEvent,
   type TaskType,
@@ -61,6 +62,7 @@ import {
   type MingDeliveryDraft,
 } from "../shared/mingDelivery";
 import { ActiveModelPanel } from "./ActiveModelPanel";
+import { ServedModelsPanel } from "./ServedModelsPanel";
 import { DataGenerationPanel } from "./DataGenerationPanel";
 import { SettingsFields, pickFields } from "./EngineSettingsFields";
 import { ModelPicker } from "./ModelPicker";
@@ -101,7 +103,8 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-const SETTINGS_NOT_COMPARED = new Set(["runtime_backend", "runtime_backend_pending", "attention_backend", "attention_backend_note"]);
+// loaded_models is saved on its own (Served models), the rest is read-only state of the server.
+const SETTINGS_NOT_COMPARED = new Set(["runtime_backend", "runtime_backend_pending", "attention_backend", "attention_backend_note", "loaded_models", "model_states", "model_override_fields"]);
 function settingsChanges(draft: ServerSettings | null, saved: ServerSettings | null): string[] {
   if (!draft || !saved) return [];
   const keys = new Set([...Object.keys(draft), ...Object.keys(saved)]);
@@ -138,8 +141,8 @@ type SettingsPreset = {
 };
 
 /** The engine changes only through the model picker: neither a stale draft nor a loaded preset may carry it along. */
-function withoutEngine<T extends Partial<ServerSettings>>(values: T): Omit<T, "runtime_backend"> {
-  const { runtime_backend: _engine, ...rest } = values;
+function withoutEngine<T extends Partial<ServerSettings>>(values: T): Omit<T, "runtime_backend" | "loaded_models" | "model_states" | "model_override_fields"> {
+  const { runtime_backend: _engine, loaded_models: _loaded, model_states: _states, model_override_fields: _fields, ...rest } = values;
   return rest;
 }
 
@@ -367,6 +370,9 @@ export function AdminApp() {
   const [presetSaveName, setPresetSaveName] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [quickModel, setQuickModel] = useState("");
+  // The loaded model the model actions (Preload, Warmup, Reload, Unload) act on.
+  const [opsModel, setOpsModel] = useState("");
+  const [servedModelsSaving, setServedModelsSaving] = useState(false);
   const [quickVoice, setQuickVoice] = useState("");
   // True once the admin picked another model: only then a settings save may send default_model.
   const [defaultModelPicked, setDefaultModelPicked] = useState(false);
@@ -851,6 +857,8 @@ export function AdminApp() {
 
   const voices = snapshot?.voices ?? [];
   const selectableModels = snapshot?.selectable_models ?? [];
+  // What requests may name: the loaded models, default first (Quick Synthesis and the model actions use only these).
+  const loadedModelIds = useMemo(() => (snapshot?.models ?? []).map((model) => model.model_id), [snapshot?.models]);
   // A running server older than this bundle (dist is served from disk, a build needs no restart) sends no field lists:
   // treat its engine as not known yet instead of crashing the whole page on them.
   const activeEngine = engineList?.engines.find((engine) => engine.active && engine.settings_fields) ?? null;
@@ -909,12 +917,13 @@ export function AdminApp() {
   }, [quickTaskType, quickVoices, voices]);
 
   useEffect(() => {
-    const models = snapshot?.selectable_models;
+    const models = loadedModelIds;
     const defaultModel = snapshot?.settings.default_model;
-    if (!models?.length || !defaultModel) return;
+    if (!models.length || !defaultModel) return;
     // With a single model the select is hidden, so nothing else could correct a model that is gone.
     setQuickModel((current) => (models.includes(current) ? current : defaultModel));
-  }, [snapshot?.selectable_models, snapshot?.settings.default_model]);
+    setOpsModel((current) => (models.includes(current) ? current : defaultModel));
+  }, [loadedModelIds, snapshot?.settings.default_model]);
 
   useEffect(() => {
     if (activeEngineId && !finetuneSupported && FINETUNE_TABS.includes(adminTab)) setAdminTab("dashboard");
@@ -940,15 +949,10 @@ export function AdminApp() {
     setSettingsDraft((current) => (current ? { ...current, ...patch } : current));
   }
 
-  function patchDefaultModel(modelId: string) {
-    setDefaultModelPicked(true);
-    patchDraft({ default_model: modelId });
-  }
-
   function handleQuickVoiceChange(voiceId: string) {
     const voice = voices.find((item) => item.voice_id === voiceId || item.name === voiceId);
     if (voice?.source === "custom" && quickTaskType !== "Base") {
-      const baseModel = preferredBaseModel(selectableModels);
+      const baseModel = preferredBaseModel(loadedModelIds);
       if (baseModel) setQuickModel(baseModel);
     }
     setQuickVoice(voiceId);
@@ -1348,9 +1352,33 @@ export function AdminApp() {
     }
   }
 
+  async function handleSaveServedModels(entries: LoadedModelEntry[], defaultModel: string) {
+    if (!adminKey) return;
+    setServedModelsSaving(true);
+    try {
+      const updated = await apiFetch<ServerSettings>("/api/admin/settings", {
+        method: "PUT",
+        adminKey,
+        body: { loaded_models: entries, default_model: defaultModel },
+      });
+      // Only the model list was saved: other unsaved edits stay in the draft.
+      const served = { default_model: updated.default_model, loaded_models: updated.loaded_models, model_states: updated.model_states };
+      setDefaultModelPicked(false);
+      patchDraft(served);
+      setSavedSettings((current) => (current ? { ...current, ...served } : current));
+      if (savedSettingsRef.current) savedSettingsRef.current = { ...savedSettingsRef.current, ...served };
+      await loadSnapshot(adminKey);
+      setMessage("Served models saved; added or changed models are loading.");
+    } catch (saveError) {
+      setError(`Could not save the served models: ${errorText(saveError, "unknown error")}`);
+    } finally {
+      setServedModelsSaving(false);
+    }
+  }
+
   async function handleModelOperation(kind: "preload" | "warmup" | "unload" | "reload") {
     if (!adminKey || !settingsDraft) return;
-    const targetModel = settingsDraft.default_model;
+    const targetModel = opsModel || settingsDraft.default_model;
     const targetTaskType = inferTaskType(targetModel);
     const warmupVoice = (targetTaskType === "Base" ? customVoices[0]?.voice_id : undefined) || settingsDraft.default_voice || null;
     setModelOpsBusy(true);
@@ -1952,8 +1980,8 @@ export function AdminApp() {
       </div>
       <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void handleQuickRun(); }}>
         <div className="field-grid four">
-          {selectableModels.length > 1 ? (
-            <label>Model<select value={quickModel} onChange={(event) => setQuickModel(event.target.value)}>{selectableModels.map((model) => <option key={model} value={model}>{model}</option>)}</select><span className="hint">{ADMIN_HELP.quickModel}</span></label>
+          {loadedModelIds.length > 1 ? (
+            <label>Model<select value={quickModel} onChange={(event) => setQuickModel(event.target.value)}>{loadedModelIds.map((model) => <option key={model} value={model}>{model}</option>)}</select><span className="hint">{ADMIN_HELP.quickModel}</span></label>
           ) : null}
           <label>Voice<select value={quickVoice} onChange={(event) => handleQuickVoiceChange(event.target.value)}>{!quickVoices.length ? <option value="">No matching voice</option> : null}{quickVoices.map((voice) => <option key={voice.voice_id} value={voice.source === "custom" ? voice.voice_id : voice.name}>{voice.name} ({voice.source})</option>)}</select><span className="hint">{ADMIN_HELP.quickVoice}</span></label>
           {quickReadsLanguage ? (
@@ -2169,17 +2197,27 @@ export function AdminApp() {
       )}
       {activeEngine ? (
         <fieldset className="switch-lock" disabled={engineSwitchRunning}>
+          {activeEngine.id === "omnivoice" ? (
+            <ServedModelsPanel
+              settings={snapshot.settings}
+              models={selectableModels}
+              downloads={modelDownloads}
+              devices={runtimeDeviceOptions}
+              saving={servedModelsSaving}
+              onSave={(entries, defaultModel) => void handleSaveServedModels(entries, defaultModel)}
+            />
+          ) : null}
           <ActiveModelPanel
             engine={activeEngine}
             snapshot={snapshot}
-            selectedModel={settingsDraft.default_model}
-            download={modelDownloads.find((download) => download.id === settingsDraft.default_model)}
+            selectedModel={opsModel || settingsDraft.default_model}
+            download={modelDownloads.find((download) => download.id === (opsModel || settingsDraft.default_model))}
             deviceLabel={selectedRuntimeDeviceLabel}
             busy={modelOpsBusy || modelDownloadAction?.kind === "delete"}
             memoryBusy={memoryCleanupBusy}
             cacheRefreshing={modelDownloadAction?.kind === "refresh"}
             downloadingId={modelDownloadAction?.kind === "download" ? modelDownloadAction.modelId : null}
-            onPickModel={patchDefaultModel}
+            onPickModel={setOpsModel}
             onSetDefault={(modelId) => void handleSetOpsModelAsDefault(modelId)}
             onOperation={(kind) => void handleModelOperation(kind)}
             onDownload={(modelId) => void startModelDownload(modelId, { model_id: modelId })}

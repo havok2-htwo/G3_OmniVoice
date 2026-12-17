@@ -4,6 +4,27 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - only the server decides which models are loaded (`loaded_models`)
+
+- **New setting `loaded_models`**: the ordered list of models the server loads and serves, several at once (e.g.
+  OmniVoice-Base and a promoted `local/...` finetune), each with its own settings: device (`cuda:1` puts a model on
+  the second card), precision, attention, FlashInfer, compile, packed CFG and graph rows, generation defaults, batch
+  size and VRAM budget. An empty field uses the global value. `default_model` is one of them. Admin UI: "Served
+  models" on the Models tab (loaded checkbox for downloaded models, default, per-model settings, state, device, VRAM).
+- **Saving applies at once**: added models load, removed ones are released, a model whose settings changed reloads;
+  the others keep serving. Releasing a model frees only its memory (its clone prompts, the CUDA graph pool of its
+  device); the graph pool is now kept per device.
+- **Requests never load a model.** A `model` that is not loaded gets `404` with `error.code = "model_not_loaded"` and
+  the loaded ids; before, any promoted `local/...` named by a client was loaded on request (and evicted the default),
+  and `local/../x` could reach outside the model directory. The synthesizer's load function refuses such ids too.
+  Empty model, `tts-1` and the other OpenAI names use the default model. Admin model actions and benchmarks act on
+  loaded models only and no longer change the default.
+- **Model lists show only the loaded checkpoints, default first** (`/v1/models`, `/api/v1/models`,
+  `/v1/audio/models`), with `default` and `loaded` per entry. The AutoVoice and VoiceDesign aliases are no longer
+  listed but still served by the loaded OmniVoice checkpoint. Capabilities add `models[]` (`model` stays the default).
+- **Migration**: a settings file without `loaded_models` serves `[active_model]` with no overrides, exactly as before;
+  unknown or duplicate entries in a hand-edited file are dropped with a log line, never a failed start.
+
 ### Changed - small batches no longer wait for the kernel launcher (OmniVoice, bit-identical)
 
 Measured on the RTX 4090 box (Ryzen 9 5900X, Windows 11), `num_step` 25; details and the method in

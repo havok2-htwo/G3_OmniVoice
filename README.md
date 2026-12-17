@@ -87,8 +87,8 @@ shape the previous G3_TADA3B endpoint used. In Open WebUI
 - TTS Engine: `OpenAI`
 - API Base URL: `http://<server-ip>:8091/v1`
 - API Key: any value (the endpoint is public; the Bearer header is ignored)
-- TTS Model: any supported model id, or just `tts-1` (aliases fall back to the
-  active model)
+- TTS Model: a loaded model id, or just `tts-1` (OpenAI names mean the default
+  model)
 - TTS Voice: a built-in voice (`Auto Voice`) or a saved voice profile by name
   or id; standard OpenAI voices like `alloy` map to the default voice (with the
   Base model, the saved default voice profile is cloned)
@@ -98,9 +98,12 @@ Open WebUI's model/voice dropdowns are fed by `GET /v1/audio/models`
 Selecting a saved custom voice profile automatically routes synthesis through
 the `k2-fsa/OmniVoice-Base` voice-clone alias.
 
-`k2-fsa/OmniVoice-AutoVoice` and `k2-fsa/OmniVoice-VoiceDesign` stay valid for clients and stay in
-these lists; only the admin panel hides them. A client request never changes the model the admin
-selected. `GET /api/v1/capabilities` tells a client what that selection offers.
+Only the server decides which models are loaded (`loaded_models`, admin UI "Served models"; several at once, each
+with its own device, precision and other per-model settings). The model lists show only those, default first; a
+request for any other model gets `404 model_not_loaded` and nothing is loaded. `k2-fsa/OmniVoice-AutoVoice` and
+`k2-fsa/OmniVoice-VoiceDesign` are not listed but keep working: they run on the loaded OmniVoice checkpoint. A
+settings file from before this setting serves its old default model unchanged. Details: "Loaded models" in
+`API_DOCUMENTATION.md`. `GET /api/v1/capabilities` tells a client what the server offers.
 
 ## Docker
 
@@ -143,6 +146,15 @@ The dev server proxies `/api` and `/v1` to `http://127.0.0.1:8091`.
 ```powershell
 & .\.conda-env\python.exe -m pip install -e .\backend[dev]
 & .\.conda-env\python.exe -m pytest backend\tests -q -p no:cacheprovider
+```
+
+Without the conda env, a plain venv with CPU torch runs the suite too (GPU tests skip):
+
+```powershell
+py -V:Astral/CPython3.13.18 -m venv venv
+& .\venv\Scripts\python.exe -m pip install torch==2.10.0 torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+& .\venv\Scripts\python.exe -m pip install -e .\backend[dev]
+cd backend; & ..\venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider
 ```
 
 ## Operator Tools

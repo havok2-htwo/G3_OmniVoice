@@ -104,17 +104,59 @@ explicit `task_type` selects request behavior:
 | `k2-fsa/OmniVoice-VoiceDesign` | `VoiceDesign` | voice design from structured `instructions` |
 | `k2-fsa/OmniVoice-Base` | `Base` | voice cloning with a saved voice profile or reference audio/text |
 
-Every alias stays valid for clients and stays listed on `/api/v1/models`, `/v1/models` and
-`/v1/audio/models`. The admin only selects Base (voice cloning) and promoted `local/...` checkpoints:
-AutoVoice and VoiceDesign are hidden there, but a saved `active_model` with one of them keeps working
-and stays listed until the admin changes it.
+### Loaded models (only the server decides)
 
-The selection (`active_model`) belongs to the admin. Only admin actions, the startup and the engine
-switch write it; a client request never does, whatever id it names. The id still sets that request's
-task type (an explicit `task_type` wins). Any id that does not start with `local/` runs on the
-checkpoint the admin selected, so with `local/x` selected a request for `k2-fsa/OmniVoice-Base` runs on
-`local/x`, evicts nothing and answers with `model: local/x`. An explicit `local/other` loads that
-checkpoint for the request; the next request without one brings the selection back.
+The admin decides which models the server loads and serves: the setting `loaded_models` (an ordered list,
+`PUT /api/admin/settings`, admin UI "Served models"). Several models can be resident at once, for example
+OmniVoice-Base and a promoted `local/...` finetune, each with its own settings. `default_model` (stored as
+`active_model`) is one of them; a request without a model uses it.
+
+- `/v1/models`, `/api/v1/models`, `/v1/audio/models` and capabilities `models` list **only the loaded models, default
+  first**, by their checkpoint ids (`k2-fsa/OmniVoice-Base`, `local/...`). Each entry carries `"default"` (exactly one)
+  and `"loaded"` (resident right now; `false` while it loads, after an admin unload or a failed load; the entry stays
+  listed).
+- The AutoVoice and VoiceDesign aliases are task variants of the Base checkpoint. They are **not listed**, but a
+  request that names one is served by the loaded OmniVoice checkpoint (the id still sets the task type; an explicit
+  `task_type` wins), so older clients keep working. Genesis3 sends `k2-fsa/OmniVoice-Base` with `task_type: Base`.
+- Routing of a request's `model`: empty or missing, or OpenAI's names (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`) and the
+  other engines' aliases -> the default model. A loaded id (any case) -> that model. Anything else, also a catalog
+  model or a promoted `local/...` that is not in `loaded_models`, is refused and **never loaded**:
+
+```json
+HTTP 404
+{
+  "error": {
+    "code": "model_not_loaded",
+    "message": "model 'local/other' is not loaded on this server",
+    "type": "invalid_request_error",
+    "loaded_models": ["k2-fsa/OmniVoice-Base"]
+  },
+  "detail": "model 'local/other' is not loaded on this server; loaded: k2-fsa/OmniVoice-Base"
+}
+```
+
+- With a promoted `local/x` as the only OmniVoice model, a request for `k2-fsa/OmniVoice-Base` (or an alias) runs on
+  `local/x` and answers with `model: local/x`, as before.
+- The synthesizer's load function itself refuses an id that is not in `loaded_models` (defence in depth), so no public
+  route, benchmark or queue path can load one. Public requests never download anything.
+- A loaded model that is not resident right now (after an admin unload, a failed load or while it loads) is loaded
+  again by the next request for it: it is admin-configured.
+
+**Per-model settings.** A `loaded_models` entry is `{"id": "<model id>", ...overrides}`. A key it leaves out uses the
+global setting. Keys (`model_override_fields` in `GET /api/admin/settings`): `preferred_device` (alias `device`, e.g.
+`cuda:1` for a second card), `torch_dtype` (alias `dtype`), `attention_implementation`, `enable_flashinfer`,
+`compile_model`, `packed_cfg`, `cuda_graph_max_rows`, `packed_length_bucket` (read at load), `num_step`,
+`guidance_scale`, `t_shift`, `position_temperature`, `class_temperature` (read per request), `max_batch_size`,
+`vram_budget_mb` (read when the queue plans a batch of that model). `compile_cudagraphs`,
+`cudagraph_skip_dynamic_graphs` and `sdpa_prefer_cudnn` stay global: they set process-wide torch state. Batches never
+mix models; all models share the one GPU thread, so they render one batch at a time.
+
+**Migration.** A `data/runtime_settings.json` without `loaded_models` serves `[{"id": <active_model>}]` with no
+overrides, exactly as before the setting existed. Unknown ids, a second entry of the same checkpoint (Base and
+AutoVoice are one checkpoint) and invalid override values in a hand-edited file are dropped with a log line; the start
+never fails on them. Presets and tiers set only global values and leave `loaded_models` untouched. The other engines
+(Ming, Audio8, Phonon) serve their one model; their `loaded_models` is that model, and the OmniVoice list is kept for
+the switch back.
 
 Runtime backends (engines):
 
@@ -131,11 +173,11 @@ Runtime backends (engines):
 
 - The engine is switched live (`POST /api/admin/runtime/backend`, the settings PUT or the
   admin UI "Engine" panel) without a restart. Clients keep using the same endpoints;
-  `/api/v1/models`, `/v1/models` and `/v1/audio/models` list the active engine's model ids.
+  `/api/v1/models`, `/v1/models` and `/v1/audio/models` list the active engine's loaded model ids.
 - A request that names a model id the active engine does not serve (for example
   `k2-fsa/OmniVoice-Base` while Ming runs, or an OpenAI alias like `tts-1`) is served by the
   active engine's default model, so existing clients need no change. OmniVoice takes the task
-  type from every id as given and runs it on the selected checkpoint (see above).
+  type from every id as given and runs it on the loaded model that serves it (see above).
 - Clients read what the selection offers from `GET /api/v1/capabilities` (engine, streaming,
   languages, which request fields are honored).
 - **Ming** clones the saved voice profiles (the same `data/voice_profiles.json` as OmniVoice;
@@ -503,17 +545,19 @@ Purpose:
 
 Purpose:
 
-- lists supported OmniVoice model aliases and current loaded/active state (used by the demo UI)
+- lists the loaded models, default first (used by the demo UI). `active` and `default` both mark the default;
+  `loaded` says whether it is resident now. The OmniVoice checkpoint lists the three task types it serves.
 
 Response shape:
 
 ```json
 [
   {
-    "model_id": "k2-fsa/OmniVoice-AutoVoice",
+    "model_id": "k2-fsa/OmniVoice-Base",
     "loaded": true,
     "active": true,
-    "task_types": ["CustomVoice"]
+    "default": true,
+    "task_types": ["Base", "CustomVoice", "VoiceDesign"]
   }
 ]
 ```
@@ -531,12 +575,14 @@ Response shape:
   "object": "list",
   "data": [
     {
-      "id": "k2-fsa/OmniVoice-AutoVoice",
+      "id": "k2-fsa/OmniVoice-Base",
       "object": "model",
       "created": 0,
       "owned_by": "omnivoice-local",
-      "name": "k2-fsa/OmniVoice-AutoVoice",
-      "active": true
+      "name": "k2-fsa/OmniVoice-Base",
+      "active": true,
+      "default": true,
+      "loaded": true
     }
   ]
 }
@@ -565,14 +611,19 @@ Response shape:
   "options": {
     "speed": false, "seed": true, "language": true, "instructions": true, "emotion": true,
     "speaking_rate": true, "pitch": true, "volume": true, "reference_mode": true
-  }
+  },
+  "models": [
+    {"id": "inclusionAI/Ming-3.0-tts-0.5B-Base", "label": null, "backend": "ming", "loaded": true, "default": true,
+     "languages": ["Auto", "Deutsch", "English", "Français", "Español", "中文", "日本語", "한국어"]}
+  ]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `engine`, `engine_label` | the active engine (id and name) |
-| `model` | the admin's selection, also when a request named another id |
+| `model` | the default model (what a request without a model gets) |
+| `models` | every loaded model, default first: `id`, `label`, `backend`, `loaded` (resident now), `default`, `languages` |
 | `loaded` | the selection is in memory now, read from the engine (`false` until the first load and during a switch) |
 | `sample_rate` | output rate in Hz: 24000, or 44100 on the Audio8 engines by default and on Ming with `ming_output_sample_rate=44100` |
 | `voice_cloning`, `voice_profiles` | the engine clones a reference voice; saved voice profiles work (`false` on Phonon: a profile voice is a `404` on `/v1/audio/speech`) |
@@ -614,7 +665,7 @@ Response shape:
 ```json
 {
   "models": [
-    { "id": "k2-fsa/OmniVoice-AutoVoice", "object": "model", "created": 0, "owned_by": "omnivoice-local", "name": "k2-fsa/OmniVoice-AutoVoice", "active": true }
+    { "id": "k2-fsa/OmniVoice-Base", "object": "model", "created": 0, "owned_by": "omnivoice-local", "name": "k2-fsa/OmniVoice-Base", "active": true, "default": true, "loaded": true }
   ]
 }
 ```
@@ -928,6 +979,10 @@ Purpose:
 Response fields include:
 
 - model directory, active/default model, default voice
+- `loaded_models` (default first, with each entry's overrides), `model_override_fields` (the keys an entry may set) and
+  the read-only `model_states`: per loaded model `state` (`unloaded` | `loading` | `ready` | `failed`), `loaded`,
+  `default`, `device`, `torch_dtype`, `attention_backend`, `vram_mb` (CUDA memory its weights took at load), `load_ms`,
+  `error`
 - Whisper/vLLM URLs used by transcription and WER benchmarks
 - queue and batching settings
 - runtime backend, device, dtype, attention implementation, compile flags
@@ -966,6 +1021,10 @@ Common request fields:
 
 ```json
 {
+  "loaded_models": [
+    {"id": "k2-fsa/OmniVoice-Base"},
+    {"id": "local/Custom-My-FT", "preferred_device": "cuda:1", "torch_dtype": "float16"}
+  ],
   "default_model": "k2-fsa/OmniVoice-Base",
   "default_voice": "Sonja",
   "model_directory": "X:\\dev\\G3_OmniVoice\\models",
@@ -1005,6 +1064,14 @@ Common request fields:
   "text_optimization_default": "off"
 }
 ```
+
+`loaded_models` replaces the whole list (at least one entry; ids from the catalog `GET /api/admin/models` lists, plus
+promoted `local/...`; one entry per checkpoint; known override keys with valid values; `default_model` one of them),
+else `400`. On another engine than OmniVoice the list cannot change (`409`). Saving applies it in the background: added
+models load, removed ones are released (only their memory: their clone prompts, their device's CUDA cache), and an
+entry whose overrides changed loads again; untouched entries keep serving. `model_states` shows the progress. A PUT
+with only `default_model` (older admin pages) makes a loaded model the default; a catalog model that is not loaded
+takes the place of the default entry.
 
 `text_optimization_default` applies to public synthesis requests that do not send
 `text_optimization` themselves (env: `OMNIVOICE_TTS_TEXT_OPTIMIZATION_DEFAULT`).
@@ -1298,13 +1365,14 @@ model.
 
 Purpose:
 
-- loads the selected model into memory
+- loads a loaded model (one of `loaded_models`; empty = the default) into memory. The model actions never change
+  `loaded_models` or the default; a model that is not in `loaded_models` is a `409`.
 
 Request:
 
 ```json
 {
-  "model": "k2-fsa/OmniVoice-AutoVoice"
+  "model": "k2-fsa/OmniVoice-Base"
 }
 ```
 
@@ -1330,13 +1398,14 @@ Request:
 
 Purpose:
 
-- releases the resident model and trims runtime caches where possible
+- releases the named loaded model (empty = the default) and trims its device's caches; the other models keep serving.
+  It stays in `loaded_models`, so its next request loads it again.
 
 ### `POST /api/admin/models/reload`
 
 Purpose:
 
-- unloads and loads the selected model again
+- unloads and loads the named loaded model again (only that one)
 
 ### `POST /api/admin/runtime/free-memory`
 
@@ -1679,7 +1748,7 @@ Common responses:
 | `200` | request accepted or completed |
 | `400` | invalid request, unsupported model, missing consent/ref text |
 | `401` | missing or invalid admin session, or missing/invalid client API key |
-| `404` | job, voice, audio, model cache, preset, or route not found |
+| `404` | job, voice, audio, model cache, preset, or route not found; `model_not_loaded` for a model that is not in `loaded_models` |
 | `409` | synthesis job was cancelled; engine switch already running; finetuning or voice-profile edits while an engine that does not support them is active |
 | `429` | queue saturated |
 | `500` | synthesis/runtime failure |

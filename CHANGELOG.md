@@ -4,6 +4,15 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - `GET /v1/load` (shared G3 load meter, schema 1)
+
+- `backend/src/omnivoice_tts_server/g3_load.py`, identical in all four G3 services: busy share and requests per second
+  over 1/5/10/30/60 s, own vs. other callers (`X-G3-Client`, else API-key hash, else IP), synthesis queue depth, NVML
+  utilisation of the service's cards (1 Hz sampler thread; empty without NVML) and with `?history=1` 15 minutes in
+  10 s buckets. Same gate as `/v1/models`. The speech routes (also streams, until their last byte) are measured by a
+  pure ASGI middleware that never fails a request; `POST /v1/jobs` jobs and the admin's benchmark/WER/finetune jobs
+  are counted by the queue until they end. `nvidia-ml-py` is now a dependency.
+
 ### Changed - only the server decides which models are loaded (`loaded_models`)
 
 - **New setting `loaded_models`**: the ordered list of models the server loads and serves, several at once (e.g.

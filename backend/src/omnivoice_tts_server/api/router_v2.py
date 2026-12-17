@@ -127,6 +127,7 @@ from ..runtime_v2 import (
     normalize_torch_dtype,
     query_runtime_devices,
 )
+from ..g3_load import client_id_for_request
 from ..security import (
     SESSION_COOKIE_NAME,
     authorize_api_key,
@@ -1026,6 +1027,7 @@ async def _submit_or_429(
     owner_scope: str = 'public',
     api_key_id: str | None = None,
     stream_consumer: str | None = None,
+    load_client: str | None = None,
 ):
     switcher = switcher_for(queue.store)
     if switcher is not None:
@@ -1038,7 +1040,13 @@ async def _submit_or_429(
     # A model id the active engine does not serve (e.g. an OmniVoice id while Ming runs) uses its default.
     payload = map_speech_request(queue.settings, payload)
     try:
-        return await queue.submit(payload, owner_scope=owner_scope, api_key_id=api_key_id, stream_consumer=stream_consumer)
+        return await queue.submit(
+            payload,
+            owner_scope=owner_scope,
+            api_key_id=api_key_id,
+            stream_consumer=stream_consumer,
+            load_client=load_client,
+        )
     except QueueSaturatedError as exc:
         # Genuine rate limit -> retryable.
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
@@ -2293,7 +2301,10 @@ async def speech(request: Request, payload: SpeechRequest, api_key_id: str | Non
 @router.post('/v1/jobs', response_model=SpeechJobCreateResponse)
 async def create_job(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> SpeechJobCreateResponse:
     queue: QueueService = request.app.state.queue_service
-    job = await _submit_or_429(queue, payload, owner_scope='public', api_key_id=api_key_id)
+    # The job runs after this response: GET /v1/load counts it for this sender until it ends.
+    job = await _submit_or_429(
+        queue, payload, owner_scope='public', api_key_id=api_key_id, load_client=client_id_for_request(request)
+    )
     return SpeechJobCreateResponse(job_id=job.job_id, status=job.status, queue_position=job.queue_position, eta_ms=job.eta_ms)
 
 

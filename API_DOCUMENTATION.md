@@ -670,6 +670,42 @@ Response shape:
 }
 ```
 
+### `GET /v1/load`
+
+Load of this service (shared G3 load meter `g3_load.py`, schema 1, identical in all four G3 services), same gate as
+`GET /v1/models`, `Cache-Control: no-store`, answered from memory. `?history=1` adds `history`.
+
+```json
+{
+  "object": "load", "schema": 1, "service": "tts", "server_time": 1797540000.123, "sample_interval_s": 1.0,
+  "windows_s": [1, 5, 10, 30, 60],
+  "busy": {"1": 0.0, "5": 0.0, "10": 0.0, "30": 0.0, "60": 0.0},
+  "requests_per_s": {"1": 0.0, "5": 0.0, "10": 0.0, "30": 0.0, "60": 0.0},
+  "inflight": 0, "queued": 0,
+  "clients": {
+    "self": {"busy": {"1": 0.0, "...": 0.0}, "requests_per_s": {"1": 0.0, "...": 0.0}, "inflight": 0},
+    "others": {"busy": {"1": 0.0, "...": 0.0}, "requests_per_s": {"1": 0.0, "...": 0.0}, "inflight": 0}
+  },
+  "gpus": [{"index": 0, "uuid": "GPU-...", "name": "NVIDIA GeForce RTX 3090",
+            "util": {"1": 0.0, "...": 0.0}, "mem_used_mb": 0, "mem_total_mb": 24576, "power_w": 0.0}],
+  "history": {"bucket_s": 10, "points": [{"t": 1797539100, "busy": 0.0, "others_busy": 0.0, "gpu_util_max": 0.0, "requests": 0}]}
+}
+```
+
+- What counts as work: `POST /v1/audio/speech`, `POST /api/v1/synthesize`, `POST /api/v1/synthesize/stream` and
+  `POST /api/v1/text/optimize`, each from its start until the last byte of the response (a stream counts until it
+  ends). A job created with `POST /v1/jobs` counts from its creation until it completes, fails or is cancelled, for
+  the sender that created it. Benchmark, WER and finetune jobs of the admin count as `omnivoice:<scope>`, an other
+  sender for every client.
+- `busy[w]`: share of the last w completed seconds in which at least one of these was in progress (wall clock,
+  0..1). `requests_per_s[w]`: started per second.
+- `clients.self` / `clients.others`: processing time of this caller / of everyone else in the window divided by its
+  length (capped at 1.0). The caller is identified by the `X-G3-Client` header (up to 64 characters
+  `[A-Za-z0-9._:-]`), else a SHA-256 of its API key, else its IP.
+- `queued`: requests waiting in the synthesis queue. `gpus`: the cards this service uses, NVML utilisation of the
+  whole card (all processes) sampled once per second; empty without NVML.
+- `history`: 15 minutes in 90 buckets of 10 s, oldest first, empty buckets as zeros; `others_busy` excludes the caller.
+
 ### `POST /api/v1/synthesize`
 
 Purpose:

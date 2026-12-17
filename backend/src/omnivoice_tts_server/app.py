@@ -28,9 +28,11 @@ from .engines import (
 from .domain.state import InMemoryStore
 from .finetune import FinetuneService, FinetuneTrainer
 from .finetune.registry import seed_supported_models
+from .g3_load import LoadMiddleware, add_load_route, configure_load_meter
 from .model_routing import ModelNotLoadedError
 from .presets import FIRST_START_PRESET, apply_first_start_preset
 from .runtime_v2 import build_synthesizer
+from .security import authorize_api_key
 from .services_v2 import (
     BenchmarkService,
     EventHub,
@@ -115,6 +117,15 @@ def configure_frontend(app: FastAPI, settings: Settings) -> None:
         raise HTTPException(status_code=404, detail='Not found')
 
 
+# Work routes measured by the load meter (exact paths). /v1/jobs is counted per job by the queue instead.
+LOAD_METERED_PATHS = (
+    '/v1/audio/speech',
+    '/api/v1/synthesize',
+    '/api/v1/synthesize/stream',
+    '/api/v1/text/optimize',
+)
+
+
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
@@ -170,6 +181,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         events = EventHub(store)
         synthesizer = build_synthesizer(settings, store)
         queue_service = QueueService(store, synthesizer, events, settings)
+        # Jobs nobody waits for over HTTP (POST /v1/jobs, benchmarks, finetune data) count on GET /v1/load here.
+        queue_service.load_tracker = load_tracker
         stats_service = StatsService(settings)
         transcription_service = TranscriptionService(settings)
         benchmark_service = BenchmarkService(store, queue_service, events, settings)
@@ -268,6 +281,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.info('shutdown complete')
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+    def _tts_queue_depth() -> int:
+        store = getattr(app.state, 'store', None)
+        return store.queue_depth() if store is not None else 0
+
+    # GET /v1/load (shared G3 load meter, schema 1): busy/requests per window, own vs. other senders, card load.
+    # Synchronous and streaming speech routes count until their last byte; POST /v1/jobs returns at once, so its job
+    # is counted by the queue until it ends (QueueService.load_tracker) and the route itself is not measured.
+    load_tracker = configure_load_meter('tts', queue_probe=_tts_queue_depth)
+    app.state.load_tracker = load_tracker
     # Admin auth uses same-origin browser session cookies. Public API clients may be
     # cross-origin, but they must not receive credentialed wildcard CORS responses.
     app.add_middleware(
@@ -320,7 +343,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return response
 
+    app.add_middleware(LoadMiddleware, tracker=load_tracker, paths=LOAD_METERED_PATHS)
     app.include_router(api_router)
+    # Same gate as GET /v1/models; registered before the frontend catch-all route.
+    add_load_route(app, authorize=authorize_api_key, tracker=load_tracker)
     configure_frontend(app, settings)
 
     @app.exception_handler(ModelNotLoadedError)

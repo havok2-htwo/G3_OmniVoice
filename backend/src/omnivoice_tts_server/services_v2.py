@@ -135,6 +135,8 @@ class QueueService:
         self._native_inflight: set[tuple[str, int]] = set()
         self._running_batches: dict[str, dict[str, Any]] = {}
         self._idle_trim_task: asyncio.Task | None = None
+        # GET /v1/load meter (g3_load.LoadTracker), set by the app; None = not measured.
+        self.load_tracker: Any = None
 
     def _cancel_idle_trim(self) -> None:
         task, self._idle_trim_task = self._idle_trim_task, None
@@ -196,10 +198,14 @@ class QueueService:
         owner_scope: str = 'public',
         api_key_id: str | None = None,
         stream_consumer: str | None = None,
+        load_client: str | None = None,
     ) -> JobRecord:
         """Queue a request. stream_consumer names the job queue an HTTP handler will read
         (STREAM_EVENTS / STREAM_CHUNKS); None means nobody streams it, so no stream copies
-        of the audio are buffered on the job."""
+        of the audio are buffered on the job.
+
+        load_client: the sender this job counts for on GET /v1/load from now until it ends, for jobs no HTTP request
+        waits for (POST /v1/jobs). Internal jobs (benchmark, finetune, WER) count as 'omnivoice:<owner_scope>'."""
         text = (request.input or '').strip()
         if not text:
             raise RuntimeError('Missing input text')
@@ -273,6 +279,10 @@ class QueueService:
             self.store.job_condition.notify_all()
             preempt = self._preemption_possible(request)
 
+        if load_client is None and owner_scope != 'public':
+            load_client = f'omnivoice:{owner_scope}'
+        if load_client is not None:
+            self._count_job_load(job.job_id, load_client)
         await self._publish_state()
         if preempt:
             task = asyncio.create_task(self._preempt_first_sentence(job.job_id))
@@ -399,6 +409,29 @@ class QueueService:
             self.store.job_condition.notify_all()
 
         await self._publish_state()
+
+    def _count_job_load(self, job_id: str, client: str) -> None:
+        """Count a job on the load meter from now until it ends (fail-open: never affects the job)."""
+        tracker = self.load_tracker
+        if tracker is None:
+            return
+        try:
+            cid = tracker.begin(client)
+        except Exception:
+            return
+
+        async def until_done() -> None:
+            try:
+                await self.wait_for_completion(job_id)
+            except Exception:
+                pass
+            finally:
+                try:
+                    tracker.end(cid)
+                except Exception:
+                    pass
+
+        spawn_tracked_task(self.store, until_done(), label='load-meter-job')
 
     async def wait_for_completion(self, job_id: str) -> JobRecord:
         terminal = {JobStatus.completed, JobStatus.failed, JobStatus.cancelled}

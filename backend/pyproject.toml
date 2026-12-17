@@ -22,6 +22,8 @@ dependencies = [
   "kernels>=0.14.1,<0.15",
   "tomlkit>=0.13.3,<0.15",
   "regex>=2024.11.6",
+  # NVML: GPU utilisation of GET /v1/load (g3_load.py) and the card list (g3_gpu.py); optional at runtime.
+  "nvidia-ml-py>=12.0",
   # omnivoice's normalize_text for non-zh/en languages (its [tn] extra, pure Python).
   # WeTextProcessing (zh/en) is not pinned: pynini has no Windows wheels.
   "num2words>=0.5.14,<0.6",

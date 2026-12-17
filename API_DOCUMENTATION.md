@@ -981,8 +981,8 @@ Response fields include:
 - model directory, active/default model, default voice
 - `loaded_models` (default first, with each entry's overrides), `model_override_fields` (the keys an entry may set) and
   the read-only `model_states`: per loaded model `state` (`unloaded` | `loading` | `ready` | `failed`), `loaded`,
-  `default`, `device`, `torch_dtype`, `attention_backend`, `vram_mb` (CUDA memory its weights took at load), `load_ms`,
-  `error`
+  `default`, `device`, `torch_dtype` (the dtype it really loaded in), `torch_dtype_note` (why that differs from the
+  setting), `attention_backend`, `vram_mb` (CUDA memory its weights took at load), `load_ms`, `error`
 - Whisper/vLLM URLs used by transcription and WER benchmarks
 - queue and batching settings
 - runtime backend, device, dtype, attention implementation, compile flags
@@ -1067,7 +1067,10 @@ Common request fields:
 
 `loaded_models` replaces the whole list (at least one entry; ids from the catalog `GET /api/admin/models` lists, plus
 promoted `local/...`; one entry per checkpoint; known override keys with valid values; `default_model` one of them),
-else `400`. On another engine than OmniVoice the list cannot change (`409`). Saving applies it in the background: added
+else `400`; a refused PUT changes nothing, not even the fields it sent that were valid. On another engine than
+OmniVoice neither the list nor an entry's overrides can change (`409`). A model whose precision is `bfloat16` or `fp8`
+on a card without bf16 (compute capability below 8.0, e.g. the RTX 2070 SUPER) loads in `float16` with a log line;
+`GET /api/admin/runtime/devices` reports each card's `compute_capability`. Saving applies it in the background: added
 models load, removed ones are released (only their memory: their clone prompts, their device's CUDA cache), and an
 entry whose overrides changed loads again; untouched entries keep serving. `model_states` shows the progress. A PUT
 with only `default_model` (older admin pages) makes a loaded model the default; a catalog model that is not loaded

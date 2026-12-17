@@ -92,6 +92,8 @@ export interface LoadedModelState {
   torch_dtype?: string | null;
   attention_backend?: string | null;
   attention_backend_note?: string | null;
+  /** Why torch_dtype differs from the setting (bf16 asked on a card without bf16: loaded in float16). */
+  torch_dtype_note?: string | null;
   vram_mb?: number | null;
   load_ms?: number | null;
   error?: string | null;
@@ -428,6 +430,8 @@ export interface RuntimeDeviceInfo {
   name: string;
   index?: number | null;
   memory_total_mb?: number | null;
+  /** "major.minor" of a CUDA card; below 8.0 (e.g. 7.5, RTX 2070 SUPER) the card has no bf16. */
+  compute_capability?: string | null;
   available: boolean;
   selected: boolean;
 }

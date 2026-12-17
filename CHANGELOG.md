@@ -24,6 +24,11 @@ All notable changes to G3_OmniVoice are recorded here.
   listed but still served by the loaded OmniVoice checkpoint. Capabilities add `models[]` (`model` stays the default).
 - **Migration**: a settings file without `loaded_models` serves `[active_model]` with no overrides, exactly as before;
   unknown or duplicate entries in a hand-edited file are dropped with a log line, never a failed start.
+- **No bf16 on a card before Ampere**: a model set to `bfloat16` or `fp8` on such a card (RTX 2070 SUPER, compute
+  capability 7.5) loads in `float16` with a log line, and `model_states` says so. The Served models panel does not
+  offer bf16 for that card. The devices list reports `compute_capability`.
+- A settings PUT that is refused (`400`) changes nothing; on Ming, Audio8 and Phonon a changed per-model setting is
+  refused (`409`) instead of being dropped silently.
 
 ### Changed - small batches no longer wait for the kernel launcher (OmniVoice, bit-identical)
 

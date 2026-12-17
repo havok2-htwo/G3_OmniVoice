@@ -152,6 +152,21 @@ def _cuda_index_for_device(device: str | None) -> int | None:
     return int(normalized.split(':', maxsplit=1)[1])
 
 
+def bf16_unsupported_reason(torch: Any, device: str | None) -> str | None:
+    """Why `device` cannot run bf16 (a CUDA card before Ampere, compute capability < 8.0, e.g. the RTX 2070 SUPER),
+    else None. CPU, an unknown device or no CUDA: None (nothing to fall back from)."""
+    try:
+        index = _cuda_index_for_device(device)
+        if torch is None or index is None or not torch.cuda.is_available():
+            return None
+        major, minor = (int(part) for part in torch.cuda.get_device_capability(index))
+    except Exception:
+        return None
+    if major >= 8:
+        return None
+    return f'cuda:{index} (compute capability {major}.{minor}) has no bf16'
+
+
 def _parse_nvidia_smi_int(value: str) -> int:
     value = value.strip()
     if not value or value.upper() in {'N/A', '[N/A]'}:
@@ -468,6 +483,9 @@ class _ModelSlot:
         self.attention_backend: str | None = None
         self.attention_backend_note: str | None = None
         self.uses_flashinfer = False
+        # The dtype the weights really loaded in when it differs from the setting (bf16 on a pre-Ampere card -> fp16).
+        self.torch_dtype: str | None = None
+        self.torch_dtype_note: str | None = None
         self.state = 'unloaded'  # unloaded | loading | ready | failed
         self.error: str | None = None
         self.vram_mb: int | None = None
@@ -613,7 +631,8 @@ class OmniVoiceSynthesizer:
                 'state': slot.state if slot is not None else 'unloaded',
                 'loaded': slot is not None and slot.model is not None,
                 'device': settings.preferred_device,
-                'torch_dtype': settings.torch_dtype,
+                'torch_dtype': (slot.torch_dtype if slot is not None and slot.torch_dtype else settings.torch_dtype),
+                'torch_dtype_note': slot.torch_dtype_note if slot is not None else None,
                 'attention_backend': slot.attention_backend if slot is not None else None,
                 'attention_backend_note': slot.attention_backend_note if slot is not None else None,
                 'vram_mb': slot.vram_mb if slot is not None else None,
@@ -861,6 +880,13 @@ class OmniVoiceSynthesizer:
         fast_silence.install()
         model_source, extra_kwargs = self._resolve_model_source(model_id)
         allocated_before = self._allocated_mb()
+        slot.torch_dtype_note = self._bf16_fallback_reason(torch)
+        slot.torch_dtype = 'float16' if slot.torch_dtype_note else None
+        if slot.torch_dtype_note:
+            logger.warning(
+                'model=%s: torch_dtype=%s but %s; loading in float16',
+                model_id, self._cfg.torch_dtype, slot.torch_dtype_note.split('; ')[0],
+            )
 
         use_flashinfer = False
         note: str | None = None
@@ -1236,7 +1262,16 @@ class OmniVoiceSynthesizer:
         os.environ.setdefault('HF_HOME', str(self.settings.models_root_dir / '.hf'))
         return OMNIVOICE_MODEL_ID, {'cache_dir': str(self.settings.models_root_dir)}
 
+    def _bf16_fallback_reason(self, torch: Any) -> str | None:
+        """Set when the current model asks for bf16 (or fp8, which computes in bf16) on a card without bf16."""
+        if (self._cfg.torch_dtype or '').lower() not in ('bfloat16', 'fp8'):
+            return None
+        reason = bf16_unsupported_reason(torch, self._cfg.preferred_device)
+        return f'{reason}; loaded in float16' if reason else None
+
     def _torch_dtype(self, torch: Any) -> Any:
+        if self._bf16_fallback_reason(torch):
+            return torch.float16
         bf16 = getattr(torch, 'bfloat16', torch.float16)
         mapping = {
             'float16': torch.float16,
@@ -1253,6 +1288,8 @@ class OmniVoiceSynthesizer:
         Audio quality MUST be verified -- fp8 on the diffusion head can degrade output."""
         if (self._cfg.torch_dtype or '').lower() != 'fp8':
             return None
+        if self._bf16_fallback_reason(self._torch):
+            return None  # no bf16 compute on this card: plain fp16 weights instead
         # finegrained-fp8 inference needs HF `kernels` at generate() time. Without it the
         # model loads but every synthesis raises ImportError -- so only engage fp8 when
         # kernels is importable, otherwise fall back to the bf16 compute dtype.
@@ -1298,6 +1335,8 @@ class OmniVoiceSynthesizer:
         slot.attention_backend = None
         slot.attention_backend_note = None
         slot.uses_flashinfer = False
+        slot.torch_dtype = None
+        slot.torch_dtype_note = None
         slot.vram_mb = None
         slot.state = 'unloaded'
         if uses_flashinfer and not any(other.uses_flashinfer for other in self._resident_slots()):
@@ -1921,6 +1960,7 @@ def query_runtime_devices(preferred_device: str | None = None) -> list[dict[str,
                         'name': name,
                         'index': index,
                         'memory_total_mb': memory_total_mb,
+                        'compute_capability': f'{properties.major}.{properties.minor}' if hasattr(properties, 'major') else None,
                         'available': True,
                         'selected': selected_device == f'cuda:{index}',
                     }

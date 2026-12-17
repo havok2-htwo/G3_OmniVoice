@@ -233,6 +233,46 @@ def test_device_override_is_the_load_device(tmp_path, monkeypatch) -> None:
     assert synthesizer.settings.preferred_device == 'cpu', 'the global device stays'
 
 
+def test_bf16_on_a_card_without_bf16_loads_in_float16(tmp_path, monkeypatch) -> None:
+    """Optimus: global torch_dtype bfloat16, a second model on cuda:1 (RTX 2070 SUPER, Turing 7.5, no bf16). That model
+    loads in float16 and says so; the model on the Ampere card and the CPU one keep bf16."""
+    import types
+
+    import torch
+
+    from omnivoice_tts_server import runtime_v2
+
+    capability = {0: (8, 6), 1: (7, 5)}
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
+    monkeypatch.setattr(torch.cuda, 'get_device_capability', lambda index=None: capability[index])
+    monkeypatch.setattr(torch.cuda, 'set_device', lambda index: None)
+    monkeypatch.setattr(torch.cuda, 'memory_allocated', lambda index=None: 0)
+    monkeypatch.setattr(torch.cuda, 'empty_cache', lambda: None)
+    monkeypatch.setattr(torch.cuda, 'synchronize', lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime_v2, 'apply_sdpa_backend_preference', lambda *args, **kwargs: False)
+    monkeypatch.setattr(torch, 'set_float32_matmul_precision', lambda *args, **kwargs: None)
+    monkeypatch.setattr(torch.backends.cuda, 'matmul', types.SimpleNamespace(allow_tf32=False))
+    monkeypatch.setattr(torch.backends.cudnn, 'allow_tf32', torch.backends.cudnn.allow_tf32)
+    synthesizer = _synth(
+        tmp_path, monkeypatch,
+        [{'id': OMNIVOICE_BASE_ALIAS}, {'id': FT_A, 'device': 'cuda:1'}, {'id': FT_B, 'device': 'cuda:0'}],
+        torch_dtype='bfloat16',
+    )
+    asyncio.run(synthesizer.apply_loaded_models())
+    dtypes = {Path(call['model_source']).name: call['dtype'] for call in FakeOmniVoice.load_calls}
+    assert dtypes == {'OmniVoice': torch.bfloat16, 'FT-A': torch.float16, 'FT-B': torch.bfloat16}
+    states = {state['id']: state for state in synthesizer.model_states()}
+    assert states[FT_A]['torch_dtype'] == 'float16'
+    assert 'compute capability 7.5' in states[FT_A]['torch_dtype_note']
+    assert (states[FT_B]['torch_dtype'], states[FT_B]['torch_dtype_note']) == ('bfloat16', None)
+    assert synthesizer.settings.torch_dtype == 'bfloat16', 'the global setting is untouched'
+
+    assert runtime_v2.bf16_unsupported_reason(torch, 'cpu') is None
+    assert runtime_v2.bf16_unsupported_reason(torch, 'cuda:0') is None
+    assert runtime_v2.bf16_unsupported_reason(torch, 'cuda:1') == 'cuda:1 (compute capability 7.5) has no bf16'
+
+
 def test_a_device_the_machine_lacks_fails_only_that_model(tmp_path, monkeypatch) -> None:
     synthesizer = _synth(tmp_path, monkeypatch, [{'id': OMNIVOICE_BASE_ALIAS}, {'id': FT_A, 'device': 'cuda:7'}])
     asyncio.run(synthesizer.apply_loaded_models())

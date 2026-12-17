@@ -330,6 +330,8 @@ class LoadedModelState(BaseModel):
     torch_dtype: str | None = None
     attention_backend: str | None = None
     attention_backend_note: str | None = None
+    # Why torch_dtype differs from the setting (bf16 asked on a card without bf16, loaded in float16).
+    torch_dtype_note: str | None = None
     # CUDA memory the weights took when the model loaded (torch's own count; None off CUDA or unknown).
     vram_mb: int | None = None
     load_ms: int | None = None
@@ -378,6 +380,8 @@ class RuntimeDeviceInfo(BaseModel):
     name: str
     index: int | None = None
     memory_total_mb: int | None = None
+    # 'major.minor' of a CUDA card ('7.5' = Turing: no bf16), None for the CPU or when unknown.
+    compute_capability: str | None = None
     available: bool = True
     selected: bool = False
 

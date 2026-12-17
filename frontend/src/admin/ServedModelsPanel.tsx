@@ -4,6 +4,13 @@ import { formatMibAsGb, type LoadedModelEntry, type LoadedModelState, type Model
 const BOOLEAN_FIELDS = new Set(["enable_flashinfer", "compile_model", "packed_cfg"]);
 const INTEGER_FIELDS = new Set(["cuda_graph_max_rows", "packed_length_bucket", "num_step", "max_batch_size", "vram_budget_mb"]);
 const DTYPES = ["float16", "bfloat16", "float32", "fp8"];
+/** Precisions that compute in bf16: a card before Ampere (compute capability < 8.0) cannot run them. */
+const BF16_DTYPES = new Set(["bfloat16", "fp8"]);
+
+function lacksBf16(device: RuntimeDeviceInfo | undefined): boolean {
+  const major = Number.parseInt(String(device?.compute_capability ?? "").split(".")[0], 10);
+  return Number.isFinite(major) && major < 8;
+}
 const ATTENTION = ["sdpa", "flex_attention", "eager"];
 
 const FIELD_LABELS: Record<string, string> = {
@@ -102,6 +109,11 @@ export function ServedModelsPanel({ settings, models, downloads, devices, saving
     }));
   };
 
+  const deviceOf = (entry: LoadedModelEntry) => {
+    const id = String(entry.preferred_device ?? settings.preferred_device ?? "");
+    return devices.find((device) => device.id === id);
+  };
+
   const overrideInput = (entry: LoadedModelEntry, field: string) => {
     const value = entry[field];
     const text = value === undefined ? "" : String(value);
@@ -120,11 +132,17 @@ export function ServedModelsPanel({ settings, models, downloads, devices, saving
     }
     const choices = BOOLEAN_FIELDS.has(field) ? ["true", "false"] : field === "torch_dtype" ? DTYPES : field === "attention_implementation" ? ATTENTION : null;
     if (choices) {
+      // bf16 on a pre-Ampere card (RTX 2070 SUPER): not offered; the server would load it in float16 anyway.
+      const noBf16 = field === "torch_dtype" && lacksBf16(deviceOf(entry));
+      const effective = text || globalText;
       return (
         <label key={field}>{label}<select value={text} onChange={(event) => onChange(event.target.value)}>
-          <option value="">Global ({globalText || "—"})</option>
-          {choices.map((choice) => <option key={choice} value={choice}>{BOOLEAN_FIELDS.has(field) ? (choice === "true" ? "On" : "Off") : choice}</option>)}
-        </select></label>
+          <option value="">Global ({globalText || "—"}{noBf16 && BF16_DTYPES.has(globalText) ? " → float16 on this GPU" : ""})</option>
+          {choices.map((choice) => {
+            const blocked = noBf16 && BF16_DTYPES.has(choice) && choice !== text;
+            return <option key={choice} value={choice} disabled={blocked}>{BOOLEAN_FIELDS.has(field) ? (choice === "true" ? "On" : "Off") : choice}{blocked ? " (no bf16 on this GPU)" : ""}</option>;
+          })}
+        </select>{noBf16 && BF16_DTYPES.has(effective) ? <span className="hint">This GPU has no bf16: the model loads in float16.</span> : null}</label>
       );
     }
     return (
@@ -161,7 +179,7 @@ export function ServedModelsPanel({ settings, models, downloads, devices, saving
                 <td><input type="radio" name="served-default" checked={defaultModel === id} disabled={!entry || saving} onChange={() => setDefaultModel(id)} aria-label={`Default ${id}`} /></td>
                 <td className="mono">{id}{!canLoad && !entry ? <span className="hint"> · not downloaded</span> : null}</td>
                 <td>{entry ? stateBadge(state) : "—"}{state?.error ? <span className="hint" title={state.error}> {state.error.slice(0, 80)}</span> : null}</td>
-                <td className="mono">{entry ? String(entry.preferred_device ?? state?.device ?? settings.preferred_device ?? "—") : "—"}{entry && state?.torch_dtype ? ` · ${state.torch_dtype}` : ""}</td>
+                <td className="mono">{entry ? String(entry.preferred_device ?? state?.device ?? settings.preferred_device ?? "—") : "—"}{entry && state?.torch_dtype ? ` · ${state.torch_dtype}` : ""}{entry && state?.torch_dtype_note ? <span className="hint" title={state.torch_dtype_note}> (no bf16)</span> : null}</td>
                 <td>{state?.vram_mb ? formatMibAsGb(state.vram_mb) : "—"}</td>
                 <td>{entry && fields.length ? <button className="secondary-button" type="button" onClick={() => setOpen(open === id ? null : id)}>{open === id ? "Hide settings" : "Settings"}</button> : null}</td>
               </tr>,

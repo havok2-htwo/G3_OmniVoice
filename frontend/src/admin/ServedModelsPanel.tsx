@@ -57,7 +57,10 @@ export function ServedModelsPanel({ settings, models, downloads, devices, saving
   saving: boolean;
   onSave: (entries: LoadedModelEntry[], defaultModel: string) => void;
 }) {
-  const saved = useMemo(() => settings.loaded_models ?? [{ id: settings.default_model }], [settings.loaded_models, settings.default_model]);
+  // The dashboard stream sends a fresh settings object every poll: compare the saved list by content, so a new
+  // snapshot of the same list does not throw away what the admin is editing.
+  const savedKey = JSON.stringify(settings.loaded_models ?? [{ id: settings.default_model }]);
+  const saved = useMemo(() => JSON.parse(savedKey) as LoadedModelEntry[], [savedKey]);
   const fields = settings.model_override_fields ?? [];
   const [entries, setEntries] = useState<LoadedModelEntry[]>(saved);
   const [defaultModel, setDefaultModel] = useState(settings.default_model);

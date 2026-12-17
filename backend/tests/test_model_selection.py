@@ -154,7 +154,8 @@ def test_an_alias_keeps_its_task_type_for_that_request() -> None:
 
 
 def test_every_id_but_local_runs_on_the_selected_checkpoint() -> None:
-    client = _base_client(active_model=LOCAL, supported_models=[*ALL_ALIASES, LOCAL], default_voice='Anna')
+    other = 'local/Other'
+    client = _base_client(active_model=LOCAL, supported_models=[*ALL_ALIASES, LOCAL, other], default_voice='Anna')
     try:
         _add_voice(client)
         recorder = _record(client)
@@ -170,9 +171,11 @@ def test_every_id_but_local_runs_on_the_selected_checkpoint() -> None:
         assert client.post('/api/v1/synthesize', json={'input': 'Hallo.', 'model': 'tts-1'}).status_code == 200
         assert recorder.ensure_calls == [LOCAL, LOCAL, LOCAL]
 
-        other = 'local/Other'
-        assert client.post('/api/v1/synthesize', json={'input': 'Hallo.', 'model': other}).status_code == 200
-        assert recorder.ensure_calls[-1] == other, 'an explicit local/... is loaded as named'
+        # A promoted checkpoint that is not in loaded_models: refused, never loaded.
+        refused = client.post('/api/v1/synthesize', json={'input': 'Hallo.', 'model': other})
+        assert refused.status_code == 404, refused.text
+        assert refused.json()['error']['code'] == 'model_not_loaded'
+        assert recorder.ensure_calls == [LOCAL, LOCAL, LOCAL]
         assert _selection(client) == (LOCAL,) * 3
     finally:
         _close(client)
@@ -199,7 +202,10 @@ def test_a_base_clone_renders_as_a_clone_on_a_finetuned_checkpoint(tmp_path, mon
 
 def test_the_synthesizer_never_writes_the_selection(tmp_path, monkeypatch) -> None:
     install_fake_omnivoice(monkeypatch)
-    settings = make_settings(tmp_path, active_model=OMNIVOICE_BASE_ALIAS, supported_models=[*ALL_ALIASES, LOCAL])
+    settings = make_settings(
+        tmp_path, active_model=OMNIVOICE_BASE_ALIAS, supported_models=[*ALL_ALIASES, LOCAL],
+        loaded_models=[{'id': OMNIVOICE_BASE_ALIAS}, {'id': LOCAL}],
+    )
     checkpoint = settings.models_root_dir / 'Custom-My-FT'
     checkpoint.mkdir(parents=True)
     (checkpoint / 'config.json').write_text('{}', encoding='utf-8')
@@ -210,7 +216,8 @@ def test_the_synthesizer_never_writes_the_selection(tmp_path, monkeypatch) -> No
     asyncio.run(synthesizer.ensure_model(OMNIVOICE_DESIGN_ALIAS))
     assert settings.active_model == OMNIVOICE_BASE_ALIAS, 're-pointed alias'
     assert asyncio.run(synthesizer.ensure_model(LOCAL)) == (LOCAL, pytest.approx(0, abs=10_000))
-    assert settings.active_model == OMNIVOICE_BASE_ALIAS, 'explicit local checkpoint'
+    assert settings.active_model == OMNIVOICE_BASE_ALIAS, 'a second loaded checkpoint'
+    assert settings.loaded_models == [{'id': OMNIVOICE_BASE_ALIAS}, {'id': LOCAL}]
     assert len(FakeOmniVoice.load_calls) == 2
 
 
@@ -303,16 +310,18 @@ def test_delete_cache_never_takes_the_base_weights_for_a_checkpoint() -> None:
         _close_finetune(client)
 
 
-def test_admin_actions_still_move_the_selection() -> None:
-    client = _base_client(default_voice='Auto Voice')
+def test_admin_actions_act_on_loaded_models_and_never_move_the_default() -> None:
+    client = _base_client(default_voice='Auto Voice', supported_models=[*ALL_ALIASES, LOCAL])
     try:
         for route in ('preload', 'warmup', 'reload', 'unload'):
             assert client.post(f'/api/admin/models/{route}', json={'model': OMNIVOICE_AUTO_ALIAS}).status_code == 200
-            assert _selection(client) == (OMNIVOICE_AUTO_ALIAS,) * 3, route
+            assert _selection(client) == (OMNIVOICE_BASE_ALIAS,) * 3, route
             assert client.post(f'/api/admin/models/{route}', json={'model': OMNIVOICE_BASE_ALIAS}).status_code == 200
             assert _selection(client) == (OMNIVOICE_BASE_ALIAS,) * 3, route
+            assert client.post(f'/api/admin/models/{route}', json={'model': LOCAL}).status_code == 409, route
         assert client.post('/api/admin/models/preload', json={'model': 'tts-1'}).status_code == 200
-        assert _selection(client) == (OMNIVOICE_BASE_ALIAS,) * 3, 'an id nobody lists is no selection'
+        assert _selection(client) == (OMNIVOICE_BASE_ALIAS,) * 3, 'an OpenAI name means the default'
+        assert client.app.state.settings.loaded_models == [{'id': OMNIVOICE_BASE_ALIAS}]
     finally:
         _close(client)
 
@@ -351,23 +360,30 @@ def test_the_active_model_is_listed_even_outside_supported_models() -> None:
     assert engines.selectable_models(Settings(active_model='k2-fsa/Other')) == [OMNIVOICE_BASE_ALIAS, 'k2-fsa/Other']
 
 
-def test_the_admin_lists_only_selectable_models_and_clients_keep_every_alias() -> None:
+def test_the_admin_lists_selectable_models_and_clients_only_the_loaded_checkpoint() -> None:
     client = _base_client()
     try:
         assert [row['id'] for row in client.get('/api/admin/models').json()['models']] == [OMNIVOICE_BASE_ALIAS]
         snapshot = client.get('/api/admin/snapshot').json()
         assert snapshot['selectable_models'] == [OMNIVOICE_BASE_ALIAS]
-        assert [model['model_id'] for model in snapshot['models']] == ALL_ALIASES
-        assert [model['model_id'] for model in client.get('/api/v1/models').json()] == ALL_ALIASES
-        assert [entry['id'] for entry in client.get('/v1/models').json()['data']] == ALL_ALIASES
-        assert [entry['id'] for entry in client.get('/v1/audio/models').json()['models']] == ALL_ALIASES
+        # Only the loaded checkpoint id; AutoVoice and VoiceDesign are served by it but not advertised.
+        assert [model['model_id'] for model in snapshot['models']] == [OMNIVOICE_BASE_ALIAS]
+        assert [model['model_id'] for model in client.get('/api/v1/models').json()] == [OMNIVOICE_BASE_ALIAS]
+        assert [entry['id'] for entry in client.get('/v1/models').json()['data']] == [OMNIVOICE_BASE_ALIAS]
+        assert [entry['id'] for entry in client.get('/v1/audio/models').json()['models']] == [OMNIVOICE_BASE_ALIAS]
+        for alias in (OMNIVOICE_AUTO_ALIAS, OMNIVOICE_DESIGN_ALIAS):
+            response = client.post('/api/v1/synthesize', json={'input': 'Hallo.', 'model': alias, 'voice': 'Auto Voice', 'instructions': 'female'})
+            assert response.status_code == 200, response.text
     finally:
         _close(client)
 
 
 def test_engine_loaded_is_read_from_the_synthesizer(tmp_path, monkeypatch) -> None:
     install_fake_omnivoice(monkeypatch)
-    settings = make_settings(tmp_path, active_model=OMNIVOICE_BASE_ALIAS, supported_models=[*ALL_ALIASES, LOCAL])
+    settings = make_settings(
+        tmp_path, active_model=LOCAL, supported_models=[*ALL_ALIASES, LOCAL],
+        loaded_models=[{'id': OMNIVOICE_BASE_ALIAS}, {'id': LOCAL}],
+    )
     checkpoint = settings.models_root_dir / 'Custom-My-FT'
     checkpoint.mkdir(parents=True)
     (checkpoint / 'config.json').write_text('{}', encoding='utf-8')
@@ -376,11 +392,14 @@ def test_engine_loaded_is_read_from_the_synthesizer(tmp_path, monkeypatch) -> No
 
     assert engines.engine_info(spec, settings, synthesizer).loaded is False, 'nothing loaded yet'
     asyncio.run(synthesizer.ensure_model(OMNIVOICE_AUTO_ALIAS))
-    assert engines.engine_info(spec, settings, synthesizer).loaded is True, 'the aliases share the checkpoint'
+    assert engines.engine_info(spec, settings, synthesizer).loaded is False, 'another loaded model is not the default'
     asyncio.run(synthesizer.ensure_model(LOCAL))
-    assert engines.engine_info(spec, settings, synthesizer).loaded is False, 'a client replaced the selection'
-    settings.active_model = LOCAL
-    assert engines.engine_info(spec, settings, synthesizer).loaded is True
+    assert engines.engine_info(spec, settings, synthesizer).loaded is True, 'the default is resident'
+    settings.active_model = OMNIVOICE_BASE_ALIAS
+    assert engines.engine_info(spec, settings, synthesizer).loaded is True, 'the aliases share the checkpoint'
+    asyncio.run(synthesizer.unload_model(OMNIVOICE_BASE_ALIAS))
+    assert engines.engine_info(spec, settings, synthesizer).loaded is False, 'only the default was released'
+    assert synthesizer.model_resident(LOCAL)
     asyncio.run(synthesizer.unload())
     assert engines.engine_info(spec, settings, synthesizer).loaded is False
 
@@ -1034,7 +1053,7 @@ def test_a_download_without_engine_still_needs_a_known_model() -> None:
 
 CAPABILITY_KEYS = {
     'engine', 'engine_label', 'model', 'loaded', 'sample_rate', 'voice_cloning', 'voice_profiles', 'streaming',
-    'languages', 'response_formats', 'options', 'option_notes',
+    'languages', 'response_formats', 'options', 'option_notes', 'models',
 }
 OPTION_KEYS = {
     'speed', 'seed', 'language', 'instructions', 'emotion', 'speaking_rate', 'pitch', 'volume', 'reference_mode',
@@ -1048,6 +1067,7 @@ def _capabilities_of(client) -> dict:
     body = response.json()
     assert set(body) == CAPABILITY_KEYS and set(body['options']) == OPTION_KEYS
     assert body['option_notes'] == {}, 'only the Audio8 engines carry a note so far'
+    assert [model['id'] for model in body['models'] if model['default']] == [body['model']], 'models[] names the default'
     assert client.get('/v1/capabilities').json() == body
     return body
 

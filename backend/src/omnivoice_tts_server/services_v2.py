@@ -21,6 +21,7 @@ import httpx
 
 from .config import Settings
 from .engines import served_model
+from .model_routing import model_setting
 from .domain.models import (
     BenchmarkCaseRequest,
     BenchmarkCaseSummary,
@@ -427,6 +428,18 @@ class QueueService:
         self.store.models_loaded.update(self._resident_models() or {model_id})
         self.store.models_loaded.add(model_id)
 
+    def _is_resident(self, model: str | None, resident: set[str] | None = None) -> bool:
+        """The model that serves `model` (a client alias, tts-1, None for the default) is in memory now."""
+        target = model or self.store.active_model
+        if not target:
+            return False
+        resident = self._resident_models() if resident is None else resident
+        return target in resident or served_model(self.settings, target) in resident
+
+    def _model_value(self, request: SpeechRequest | None, name: str) -> Any:
+        """A batching value of the model that serves `request`: its loaded_models override, else the global one."""
+        return model_setting(self.settings, request.model if request is not None else None, name)
+
     def _resident_models(self) -> set[str]:
         """Aliases backed by the currently resident checkpoint (all share one)."""
         resident_fn = getattr(self.synthesizer, 'resident_models', None)
@@ -503,8 +516,7 @@ class QueueService:
                         job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
                     if job.status not in {JobStatus.cancelling, JobStatus.cancelled}:
                         target_model = job.request.model or self.store.active_model
-                        resident = self._resident_models()
-                        needs_warm = bool(target_model) and target_model not in resident
+                        needs_warm = bool(target_model) and not self._is_resident(target_model)
                         job.status = JobStatus.warming if needs_warm else JobStatus.running
                     job.updated_at = utcnow()
 
@@ -654,7 +666,7 @@ class QueueService:
             ):
                 return
             target_model = job.request.model or self.store.active_model
-            if not target_model or target_model not in self._resident_models():
+            if not target_model or not self._is_resident(target_model):
                 return
             items, _, _ = self._reserve_batch_locked([(job_id, 0)])
             if job.started_at is None:
@@ -1005,7 +1017,7 @@ class QueueService:
                         job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
                     if job.status not in {JobStatus.cancelling, JobStatus.cancelled, JobStatus.streaming}:
                         target_model = job.request.model or self.store.active_model
-                        needs_warm = bool(target_model) and target_model not in resident
+                        needs_warm = bool(target_model) and not self._is_resident(target_model, resident)
                         job.status = JobStatus.warming if needs_warm else JobStatus.running
                     job.updated_at = utcnow()
                 self.store.worker_state = 'running' if resident else 'warming'
@@ -1188,7 +1200,9 @@ class QueueService:
         remaining_s = wait_ms / 1000.0 - (utcnow() - oldest_new).total_seconds()
         if remaining_s <= 0:
             return 0.0
-        if not 0 < len(self._build_batch_plan_locked()) < self.settings.max_batch_size:
+        plan = self._build_batch_plan_locked()
+        anchor = self.store.jobs[plan[0][0]].request if plan else None
+        if not 0 < len(plan) < int(self._model_value(anchor, 'max_batch_size')):
             return 0.0
         return remaining_s
 
@@ -1324,8 +1338,11 @@ class QueueService:
         # VRAM-aware budget: cap the batch by estimated audio seconds (not just count),
         # so a batch of long sentences uses no more VRAM than one of short ones. Each item
         # counts its generated speech plus the clone prompt it carries. 0 = off.
-        audio_budget = batch_audio_budget_seconds(getattr(self.settings, 'vram_budget_mb', 0))
-        first_audio_plan = self._stream_first_audio_plan_locked(eligible, audio_budget)
+        # Batch size and budget are the batch model's own (loaded_models overrides) when it sets them.
+        anchor_request = self.store.jobs[anchor_job_id].request
+        max_batch_size = int(self._model_value(anchor_request, 'max_batch_size'))
+        audio_budget = batch_audio_budget_seconds(self._model_value(anchor_request, 'vram_budget_mb') or 0)
+        first_audio_plan = self._stream_first_audio_plan_locked(eligible, audio_budget, max_batch_size)
         if first_audio_plan:
             return first_audio_plan
 
@@ -1333,7 +1350,7 @@ class QueueService:
         planned_audio_s = 0.0
         per_request_offsets = {job_id: 0 for job_id in eligible}
         made_progress = True
-        while len(plan) < self.settings.max_batch_size and made_progress:
+        while len(plan) < max_batch_size and made_progress:
             made_progress = False
             for job_id in eligible:
                 state = self.store.request_states[job_id]
@@ -1350,13 +1367,14 @@ class QueueService:
                 plan.append((job_id, sentence_index))
                 per_request_offsets[job_id] = offset + 1
                 made_progress = True
-                if len(plan) >= self.settings.max_batch_size:
+                if len(plan) >= max_batch_size:
                     break
         return plan
 
     def _stream_first_audio_plan_locked(
-        self, eligible_job_ids: list[str], audio_budget: float = 0.0
+        self, eligible_job_ids: list[str], audio_budget: float = 0.0, max_batch_size: int | None = None
     ) -> list[tuple[str, int]]:
+        limit = self.settings.max_batch_size if max_batch_size is None else max_batch_size
         plan: list[tuple[str, int]] = []
         planned_audio_s = 0.0
         for job_id in eligible_job_ids:
@@ -1374,7 +1392,7 @@ class QueueService:
                     break
                 planned_audio_s += item_s
             plan.append((job_id, sentence_index))
-            if len(plan) >= self.settings.max_batch_size:
+            if len(plan) >= limit:
                 break
         return plan
 

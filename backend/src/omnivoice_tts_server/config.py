@@ -36,6 +36,9 @@ AUDIO8_SETTINGS_FIELDS = (
 )
 RUNTIME_SETTINGS_FIELDS = {
     'active_model',
+    # The models the server loads and serves, each with its own overrides (MODEL_OVERRIDE_FIELDS). Old files
+    # without it serve [active_model] (model_routing.loaded_entries), exactly as before.
+    'loaded_models',
     'default_voice',
     'models_root_dir',
     'whisper_base_url',
@@ -127,6 +130,30 @@ ENGINE_TUNED_FIELDS = (
     'audio8_chunk_frames',
 )
 
+# Settings a loaded_models entry may set for its own model; a missing key uses the global value. They are read when that
+# model loads (device, precision, attention, compile, packed decoding), when it renders (generation defaults) or when
+# the queue plans its batches (batch size, VRAM budget). compile_cudagraphs, cudagraph_skip_dynamic_graphs and
+# sdpa_prefer_cudnn stay global: they set process-wide torch/Inductor state that every model shares.
+MODEL_OVERRIDE_FIELDS = (
+    'preferred_device',
+    'torch_dtype',
+    'attention_implementation',
+    'enable_flashinfer',
+    'compile_model',
+    'packed_cfg',
+    'cuda_graph_max_rows',
+    'packed_length_bucket',
+    'num_step',
+    'guidance_scale',
+    't_shift',
+    'position_temperature',
+    'class_temperature',
+    'max_batch_size',
+    'vram_budget_mb',
+)
+# Short names an entry may use instead (the admin API and hand-edited files).
+MODEL_OVERRIDE_ALIASES = {'device': 'preferred_device', 'dtype': 'torch_dtype'}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix='OMNIVOICE_TTS_', case_sensitive=False)
@@ -146,6 +173,8 @@ class Settings(BaseSettings):
     # point at a local snapshot dir to stay fully offline.
     finetune_audio_tokenizer: str = 'eustlb/higgs-audio-v2-tokenizer'
     active_model: str = 'k2-fsa/OmniVoice-Base'
+    # [{'id': <catalog id>, <MODEL_OVERRIDE_FIELDS key>: value, ...}]. Empty = [{'id': active_model}].
+    loaded_models: list[dict[str, Any]] = Field(default_factory=list)
     # Base clones a saved voice profile; this one must exist (matched by name or voice_id).
     default_voice: str = 'SonjaV2'
     supported_models: list[str] = Field(
@@ -362,6 +391,8 @@ def load_runtime_settings(settings: Settings, environ: Mapping[str, str] | None 
                 continue
         if field_name in PATH_SETTINGS_FIELDS:
             value = Path(value).expanduser()
+        if field_name == 'loaded_models':
+            value = clean_loaded_models(value)
         if field_name == 'engine_profiles':
             value = clean_engine_profiles(value)
             # Provisioning rewrites the flat preferred_device of a copied file (LinuxHeadless provision.sh). For the
@@ -390,6 +421,65 @@ def clean_engine_profiles(value: Any) -> dict[str, dict[str, Any]]:
     }
 
 
+@lru_cache(maxsize=None)
+def _override_adapter(name: str) -> Any:
+    from typing import Annotated
+
+    from pydantic import TypeAdapter
+
+    field = Settings.model_fields[name]
+    return TypeAdapter(Annotated[(field.annotation, *field.metadata)]) if field.metadata else TypeAdapter(field.annotation)
+
+
+def clean_model_overrides(values: Mapping[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """The per-model overrides of one entry: known keys (aliases mapped), each value checked like the global setting.
+    None or '' means "use the global value" and is left out. An invalid value raises ValueError when `strict`, else it
+    is dropped (a hand-edited file must never stop the start)."""
+    cleaned: dict[str, Any] = {}
+    for key, value in values.items():
+        if key == 'id':
+            continue
+        name = MODEL_OVERRIDE_ALIASES.get(key, key)
+        if name not in MODEL_OVERRIDE_FIELDS:
+            if strict:
+                raise ValueError(f'{key!r} cannot be set per model; per-model settings: {", ".join(MODEL_OVERRIDE_FIELDS)}')
+            continue
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        try:
+            cleaned[name] = _override_adapter(name).validate_python(value)
+        except Exception as exc:
+            if strict:
+                raise ValueError(f'{name}: {exc}') from exc
+    return cleaned
+
+
+def clean_loaded_models(value: Any, *, strict: bool = False) -> list[dict[str, Any]]:
+    """loaded_models as a list of {'id', overrides...}. A bare string is an entry without overrides; entries without an
+    id and repeated ids are dropped (ValueError when `strict`). Catalog checks need the model list: engines.fix_loaded_models."""
+    if not isinstance(value, list):
+        if strict:
+            raise ValueError('loaded_models must be a list')
+        return []
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            item = {'id': item}
+        if not isinstance(item, Mapping):
+            if strict:
+                raise ValueError('every loaded_models entry needs an id')
+            continue
+        model_id = str(item.get('id') or '').strip()
+        if not model_id or model_id in seen:
+            if strict:
+                raise ValueError(f'loaded_models: {"duplicate id " + repr(model_id) if model_id else "entry without id"}')
+            continue
+        seen.add(model_id)
+        entries.append({'id': model_id, **clean_model_overrides(item, strict=strict)})
+    return entries
+
+
 def save_runtime_settings(settings: Settings, fields: Iterable[str] | None = None) -> None:
     """Persist the runtime settings (or only `fields` of them; keys left out of the file
     keep coming from the environment / code defaults on the next start)."""
@@ -408,7 +498,7 @@ def save_runtime_settings(settings: Settings, fields: Iterable[str] | None = Non
 
 # Fields a non-OmniVoice engine's build_synthesizer rewrites in memory. engine_switch keeps the
 # OmniVoice values of them (the "baseline") and restores them when the engine changes again.
-ENGINE_MUTATED_FIELDS = ('supported_models', 'active_model', 'built_in_voices', 'default_voice')
+ENGINE_MUTATED_FIELDS = ('supported_models', 'active_model', 'loaded_models', 'built_in_voices', 'default_voice')
 
 
 def snapshot_engine_fields(settings: Settings) -> dict[str, Any]:

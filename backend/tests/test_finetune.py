@@ -280,10 +280,14 @@ def test_training_flow_mocked_subprocess_then_promote(monkeypatch) -> None:
     assert model_id == 'local/Custom-My-FT'
     assert (models_dir / 'Custom-My-FT' / 'config.json').exists()
 
+    # Selectable for the admin, but not offered to clients until it is loaded.
+    assert model_id in client.get('/api/admin/snapshot', headers=auth_headers()).json()['selectable_models']
     models = client.get('/api/v1/models', headers=auth_headers()).json()
-    assert any(m['model_id'] == model_id for m in models)
+    assert not any(m['model_id'] == model_id for m in models)
     assert client.get('/api/admin/finetune/checkpoints', headers=auth_headers()).json()['checkpoints']
 
-    # The promoted model is accepted as a default-model setting.
+    # The promoted model is accepted as a default-model setting, and that loads it.
     upd = client.put('/api/admin/settings', json={'default_model': model_id}, headers=auth_headers())
     assert upd.status_code == 200
+    models = client.get('/api/v1/models', headers=auth_headers()).json()
+    assert [m['model_id'] for m in models] == [model_id]

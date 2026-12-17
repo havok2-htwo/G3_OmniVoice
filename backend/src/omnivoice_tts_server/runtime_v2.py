@@ -26,12 +26,21 @@ from .config import Settings
 from .domain.models import METADATA_SECONDS_LIMITS, SpeechRequest, TaskType, bounded_metadata_seconds
 from . import decode_overlap, fast_silence, packed_decode, row_seeds
 from .domain.state import InMemoryStore, VoiceProfileRecord
+from .model_routing import (  # the OmniVoice ids stay importable from here
+    OMNIVOICE_AUTO_ALIAS,
+    OMNIVOICE_BASE_ALIAS,
+    OMNIVOICE_DESIGN_ALIAS,
+    OMNIVOICE_MODEL_ID,
+    ModelNotLoadedError,
+    checkpoint_key,
+    default_model_id,
+    loaded_model_ids,
+    model_entry,
+    model_overrides,
+    model_settings,
+    served_entry,
+)
 from .voice_design import DEFAULT_VOICE_DESIGN_INSTRUCT, normalize_voice_design_instruct
-
-OMNIVOICE_MODEL_ID = 'k2-fsa/OmniVoice'
-OMNIVOICE_AUTO_ALIAS = 'k2-fsa/OmniVoice-AutoVoice'
-OMNIVOICE_DESIGN_ALIAS = 'k2-fsa/OmniVoice-VoiceDesign'
-OMNIVOICE_BASE_ALIAS = 'k2-fsa/OmniVoice-Base'
 
 # Maps the curated UI language labels to ISO codes that OmniVoice.generate()
 # resolves. OmniVoice only recognizes English names ("German") or ISO codes
@@ -415,6 +424,11 @@ def apply_sdpa_backend_preference(torch_module: Any, prefer_cudnn: bool) -> bool
         return False
 
 
+def _safe_local_name(name: str) -> bool:
+    """A promoted checkpoint's folder: one plain name under models_root_dir, never a path out of it."""
+    return bool(name) and name not in ('.', '..') and '/' not in name and '\\' not in name and ':' not in name
+
+
 @dataclass
 class BatchSynthesisItem:
     job_id: str
@@ -436,21 +450,45 @@ class BatchSynthesisResult:
     error: str | None = None
 
 
+class _ModelSlot:
+    """One loaded_models entry in memory: its checkpoint, the settings it was loaded with and how the load went."""
+
+    def __init__(self, entry_id: str, overrides: dict[str, Any], settings: Settings) -> None:
+        self.entry_id = entry_id
+        self.key = checkpoint_key(entry_id)
+        self.overrides = dict(overrides)
+        # The global settings with this model's overrides on top, as they were when it loaded.
+        self.settings = settings
+        self.model: Any | None = None
+        # The id the last request for this checkpoint named (an OmniVoice alias picks the task type).
+        self.served_id: str | None = None
+        self.source: str | None = None
+        # Attention backend the model really runs ('sdpa', 'flex_attention', 'flashinfer', ...) and why it differs
+        # from the setting, if it does.
+        self.attention_backend: str | None = None
+        self.attention_backend_note: str | None = None
+        self.uses_flashinfer = False
+        self.state = 'unloaded'  # unloaded | loading | ready | failed
+        self.error: str | None = None
+        self.vram_mb: int | None = None
+        self.load_ms: int | None = None
+
+
 class OmniVoiceSynthesizer:
     def __init__(self, settings: Settings, store: InMemoryStore) -> None:
         self.settings = settings
         self.store = store
         self.sample_rate = settings.sample_rate
-        self._loaded_model_id: str | None = None
-        self._loaded_model_source: str | None = None
-        self._model: Any | None = None
+        # One slot per resident checkpoint (checkpoint_key -> slot), for every entry of settings.loaded_models. Loads,
+        # unloads and generates all run on the one GPU thread below, so a slot never changes under a running generate.
+        self._slots: dict[str, _ModelSlot] = {}
+        # The slot the GPU thread works on right now (load, warmup, render); None between calls.
+        self._current: _ModelSlot | None = None
+        self._rendering_slot: _ModelSlot | None = None
+        self._apply_lock: asyncio.Lock | None = None
         self._torch: Any | None = None
         self._soundfile: Any | None = None
         self._numpy: Any | None = None
-        # Attention backend the resident model really runs ('sdpa', 'flex_attention',
-        # 'flashinfer', ...) and why it differs from the setting, if it does.
-        self.attention_backend: str | None = None
-        self.attention_backend_note: str | None = None
         # Step-boundary preemption: while a batch renders, urgent items (a stream's first sentence) queued here run
         # solo at the next diffusion step boundary (forward pre-hook), see render_urgent.
         self._urgent: queue.SimpleQueue[tuple[list[BatchSynthesisItem], Future]] = queue.SimpleQueue()
@@ -466,11 +504,123 @@ class OmniVoiceSynthesizer:
         call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
         return await asyncio.get_running_loop().run_in_executor(self._gpu_executor, call)
 
+    # -- model slots -----------------------------------------------------------------------------------------------
+
+    def _resident_slots(self) -> list[_ModelSlot]:
+        return [slot for slot in self._slots.values() if slot.model is not None]
+
+    def _default_slot(self) -> _ModelSlot | None:
+        """The resident slot of the default model, else any resident one."""
+        default = default_model_id(self.settings)
+        slot = self._slots.get(checkpoint_key(default)) if default else None
+        if slot is not None and slot.model is not None:
+            return slot
+        return next(iter(self._resident_slots()), None)
+
+    def _view_slot(self) -> _ModelSlot | None:
+        return self._current or self._default_slot()
+
+    def _slot_for_model(self, model: str | None) -> _ModelSlot | None:
+        entry_id = served_entry(self.settings, model)
+        return self._slots.get(checkpoint_key(entry_id)) if entry_id else None
+
+    @property
+    def _model(self) -> Any | None:
+        slot = self._view_slot()
+        return slot.model if slot is not None else None
+
+    @property
+    def _loaded_model_id(self) -> str | None:
+        slot = self._view_slot()
+        return slot.served_id if slot is not None and slot.model is not None else None
+
+    @property
+    def _loaded_model_source(self) -> str | None:
+        slot = self._view_slot()
+        return slot.source if slot is not None and slot.model is not None else None
+
+    @property
+    def attention_backend(self) -> str | None:
+        slot = self._view_slot()
+        return slot.attention_backend if slot is not None else None
+
+    @property
+    def attention_backend_note(self) -> str | None:
+        slot = self._view_slot()
+        return slot.attention_backend_note if slot is not None else None
+
+    @property
+    def _cfg(self) -> Settings:
+        """The settings of the model the GPU thread works on (its overrides on top), else the global ones."""
+        return self._current.settings if self._current is not None else self.settings
+
+    def _live(self, name: str) -> Any:
+        """A render-time value for the current model: its override, else the global value as it is now."""
+        if self._current is not None and name in self._current.overrides:
+            return self._current.overrides[name]
+        return getattr(self.settings, name)
+
+    def _set_for_model(self, name: str, value: Any) -> None:
+        """Write back what a load found out (a normalised device, compile off): to this model's settings, and to the
+        global ones too unless the model overrides that key (so a single model behaves exactly as before)."""
+        setattr(self._cfg, name, value)
+        if self._current is None or name not in self._current.overrides:
+            setattr(self.settings, name, value)
+
+    def _select_device(self, settings: Settings) -> None:
+        if self._torch is None:
+            return
+        try:
+            cuda_index = _cuda_index_for_device(settings.preferred_device)
+            if cuda_index is not None and self._torch.cuda.is_available() and cuda_index < self._torch.cuda.device_count():
+                self._torch.cuda.set_device(cuda_index)
+        except Exception:
+            pass
+
+    @contextlib.contextmanager
+    def _using(self, slot: _ModelSlot) -> Any:
+        """Run GPU-thread work on `slot`: its model, its settings, its CUDA device."""
+        previous = self._current
+        self._current = slot
+        self._select_device(slot.settings)
+        try:
+            yield slot
+        finally:
+            self._current = previous
+            if previous is not None:
+                self._select_device(previous.settings)
+
     def runtime_info(self) -> dict[str, Any]:
+        slot = self._default_slot()
         return {
-            'attention_backend': self.attention_backend,
-            'attention_backend_note': self.attention_backend_note,
+            'attention_backend': slot.attention_backend if slot is not None else None,
+            'attention_backend_note': slot.attention_backend_note if slot is not None else None,
         }
+
+    def model_resident(self, model: str | None) -> bool:
+        slot = self._slot_for_model(model)
+        return slot is not None and slot.model is not None
+
+    def model_states(self) -> list[dict[str, Any]]:
+        """Every loaded_models entry: resident, loading, failed or not loaded right now, and where it runs."""
+        states: list[dict[str, Any]] = []
+        for entry_id in loaded_model_ids(self.settings):
+            slot = self._slots.get(checkpoint_key(entry_id))
+            overrides = model_overrides(model_entry(self.settings, entry_id))
+            settings = slot.settings if slot is not None else model_settings(self.settings, overrides)
+            states.append({
+                'id': entry_id,
+                'state': slot.state if slot is not None else 'unloaded',
+                'loaded': slot is not None and slot.model is not None,
+                'device': settings.preferred_device,
+                'torch_dtype': settings.torch_dtype,
+                'attention_backend': slot.attention_backend if slot is not None else None,
+                'attention_backend_note': slot.attention_backend_note if slot is not None else None,
+                'vram_mb': slot.vram_mb if slot is not None else None,
+                'load_ms': slot.load_ms if slot is not None else None,
+                'error': slot.error if slot is not None else None,
+            })
+        return states
 
     def duration_ms(self, text: str) -> int:
         return max(500, 240 + len(text) * 38)
@@ -485,39 +635,107 @@ class OmniVoiceSynthesizer:
         return buffer.getvalue()
 
     async def ensure_model(self, requested_model: str | None) -> tuple[str, int]:
-        target_model = requested_model or self.settings.active_model or OMNIVOICE_AUTO_ALIAS
-        if self._loaded_model_id == target_model and self._model is not None:
+        """Make the loaded_models entry that serves `requested_model` resident (None = the default).
+
+        Never loads anything else: an id no entry serves raises ModelNotLoadedError, whoever calls (the public routes
+        refuse such ids before; this is the last line). The OmniVoice aliases share one checkpoint: a request for
+        another alias of a resident checkpoint only re-points it."""
+        entry_id = served_entry(self.settings, requested_model)
+        if entry_id is None:
+            raise ModelNotLoadedError(requested_model, loaded_model_ids(self.settings))
+        target_model = requested_model or entry_id
+        slot = self._slots.get(checkpoint_key(entry_id))
+        if (
+            slot is not None
+            and slot.model is not None
+            and slot.overrides == model_overrides(model_entry(self.settings, entry_id))
+        ):
+            slot.entry_id = entry_id
+            slot.served_id = target_model
             return target_model, 0
-        # The OmniVoice aliases (AutoVoice/VoiceDesign/Base) all resolve to ONE
-        # checkpoint; only the task type differs at generate() time. If the requested
-        # alias maps to the already-resident checkpoint, just re-point the alias
-        # instead of evicting and reloading identical weights.
-        if self._model is not None and self._loaded_model_source is not None:
-            try:
-                resolved_source, _ = self._resolve_model_source(target_model)
-            except Exception:
-                resolved_source = None
-            if resolved_source is not None and resolved_source == self._loaded_model_source:
-                self._loaded_model_id = target_model
-                return target_model, 0
-        warm_ms = await self._on_gpu_thread(self._load_model_sync, target_model)
+        warm_ms = await self._on_gpu_thread(self._ensure_slot_sync, entry_id, target_model)
         return target_model, warm_ms
+
+    def _ensure_slot_sync(self, entry_id: str, served_id: str) -> int:
+        """GPU thread: load `entry_id` with its overrides, unless it is resident with them already (a load queued
+        behind another one for the same model finds it done)."""
+        entry = model_entry(self.settings, entry_id)
+        if entry is None:
+            raise ModelNotLoadedError(entry_id, loaded_model_ids(self.settings))
+        overrides = model_overrides(entry)
+        key = checkpoint_key(entry_id)
+        slot = self._slots.get(key)
+        if slot is not None and slot.model is not None and slot.overrides == overrides:
+            slot.entry_id = entry_id
+            slot.served_id = served_id
+            return 0
+        if slot is not None:
+            self._release_slot(slot)
+        slot = _ModelSlot(entry_id, overrides, model_settings(self.settings, overrides))
+        slot.state = 'loading'
+        self._slots[key] = slot
+        try:
+            with self._using(slot):
+                warm_ms = self._load_model_sync(entry_id)
+        except BaseException as exc:
+            slot.model = None
+            slot.state = 'failed'
+            slot.error = f'{type(exc).__name__}: {exc}'
+            raise
+        slot.served_id = served_id
+        slot.load_ms = warm_ms
+        return warm_ms
+
+    async def apply_loaded_models(self) -> None:
+        """Bring the resident models in line with settings.loaded_models: release the removed ones, reload an entry
+        whose overrides changed, load the missing ones (default first). An entry that is resident with its overrides is
+        not touched, and a load that fails is reported on that model only."""
+        if self._apply_lock is None:
+            self._apply_lock = asyncio.Lock()
+        async with self._apply_lock:
+            wanted = [(checkpoint_key(entry_id), entry_id) for entry_id in loaded_model_ids(self.settings)]
+            keys = {key for key, _ in wanted}
+            for key in [key for key in self._slots if key not in keys]:
+                await self._on_gpu_thread(self._release_key_sync, key)
+            for _, entry_id in wanted:
+                try:
+                    await self.ensure_model(entry_id)
+                except Exception as exc:  # noqa: BLE001 - the other models still load
+                    logger.warning('model %s could not be loaded: %s', entry_id, exc)
 
     async def preload(self, requested_model: str | None = None) -> tuple[str, int]:
         return await self.ensure_model(requested_model)
 
     async def warmup(self, requested_model: str | None = None, request: SpeechRequest | None = None) -> tuple[str, int]:
         model_id, warm_ms = await self.ensure_model(requested_model)
-        await self._on_gpu_thread(self._run_warmup_inference, model_id, request)
+        await self._on_gpu_thread(self._warmup_sync, model_id, request)
         return model_id, warm_ms
 
+    def _warmup_sync(self, model_id: str, request: SpeechRequest | None) -> None:
+        slot = self._slot_for_model(model_id)
+        if slot is None or slot.model is None:
+            return
+        with self._using(slot):
+            self._run_warmup_inference(model_id, request)
+
     async def unload(self) -> tuple[str, int]:
-        model_id = self._loaded_model_id or self.settings.active_model
+        """Release every model (engine switch, training)."""
+        model_id = self._loaded_model_id or default_model_id(self.settings)
         await self._on_gpu_thread(self._release_model)
         return model_id, 0
 
+    async def unload_model(self, requested_model: str | None = None) -> tuple[str, int]:
+        """Release the one model that serves `requested_model` (None = the default); the others keep serving. It stays
+        configured: the next request for it loads it again."""
+        entry_id = served_entry(self.settings, requested_model)
+        if entry_id is None:
+            raise ModelNotLoadedError(requested_model, loaded_model_ids(self.settings))
+        await self._on_gpu_thread(self._release_key_sync, checkpoint_key(entry_id))
+        return entry_id, 0
+
     async def reload(self, requested_model: str | None = None) -> tuple[str, int]:
-        await self.unload()
+        """Load the model that serves `requested_model` again (after dtype, compile or graph changes). Only that one."""
+        await self.unload_model(requested_model)
         return await self.ensure_model(requested_model)
 
     async def free_memory(self) -> dict[str, int | str | bool | None]:
@@ -531,6 +749,7 @@ class OmniVoiceSynthesizer:
     def _render_batch_thread(self, items: list[BatchSynthesisItem], trim_after: bool) -> list[BatchSynthesisResult]:
         with self._urgent_lock:
             self._rendering = True
+            self._rendering_slot = self._slot_for_model(items[0].request.model)
         try:
             return self._generate_batch_sync(items, trim_after=trim_after)
         finally:
@@ -538,19 +757,24 @@ class OmniVoiceSynthesizer:
                 self._rendering = False
             # Urgent items that arrived after the last step boundary run now, before the worker plans again.
             self._run_urgent_sync()
+            with self._urgent_lock:
+                self._rendering_slot = None
 
     async def render_urgent(self, items: list[BatchSynthesisItem]) -> list[BatchSynthesisResult] | None:
         """Render ``items`` inside the running batch, at its next diffusion step boundary.
 
-        Returns None when no batch is rendering (the caller then leaves the items to the normal queue). The running
-        batch's random state is saved and restored around the urgent items, so its audio does not change; it only
-        pauses for the urgent generate.
+        Returns None when no batch is rendering, or when the running batch is on another model (the caller then
+        leaves the items to the normal queue). The running batch's random state is saved and restored around the
+        urgent items, so its audio does not change; it only pauses for the urgent generate.
         """
-        if not items or self._model is None:
+        if not items:
+            return None
+        slot = self._slot_for_model(items[0].request.model)
+        if slot is None or slot.model is None:
             return None
         future: Future = Future()
         with self._urgent_lock:
-            if not self._rendering:
+            if not self._rendering or self._rendering_slot is not slot:
                 return None
             self._urgent.put((items, future))
         return await asyncio.wrap_future(future)
@@ -602,31 +826,54 @@ class OmniVoiceSynthesizer:
 
     async def trim_idle(self) -> None:
         """Release the CUDA cache once the queue has run empty (the queue calls this instead of a per-batch trim)."""
-        if self._model is None or not self.settings.cuda_memory_trim_after_batch:
+        if not self._resident_slots() or not self.settings.cuda_memory_trim_after_batch:
             return
-        await self._on_gpu_thread(self._trim_cuda_cache_sync, collect_garbage=False)
+        await self._on_gpu_thread(self._trim_idle_sync)
+
+    def _trim_idle_sync(self) -> None:
+        devices: set[str] = set()
+        for slot in self._resident_slots():
+            if slot.settings.preferred_device in devices:
+                continue
+            devices.add(slot.settings.preferred_device)
+            with self._using(slot):
+                self._trim_cuda_cache_sync(collect_garbage=False)
+
+    def _allocated_mb(self) -> int | None:
+        """CUDA memory torch holds on the current model's device, None off CUDA."""
+        torch = self._torch
+        try:
+            cuda_index = _cuda_index_for_device(self._cfg.preferred_device)
+            if torch is None or cuda_index is None or not torch.cuda.is_available():
+                return None
+            return int(torch.cuda.memory_allocated(cuda_index) // (1024 * 1024))
+        except Exception:
+            return None
 
     def _load_model_sync(self, model_id: str) -> int:
+        """Load `model_id` into the current slot (_ensure_slot_sync sets it) with that slot's settings."""
         start = time.perf_counter()
+        slot = self._current
+        if slot is None:
+            raise RuntimeError('No model slot selected for the load.')
         torch, omnivoice_cls = self._load_runtime_dependencies()
         # Same samples as OmniVoice's pydub silence trimming at a fraction of the CPU time (self-checked on install).
         fast_silence.install()
         model_source, extra_kwargs = self._resolve_model_source(model_id)
-        if self._model is not None and self._loaded_model_id != model_id:
-            self._release_model()
+        allocated_before = self._allocated_mb()
 
         use_flashinfer = False
         note: str | None = None
-        if getattr(self.settings, 'enable_flashinfer', False):
-            reason = flashinfer_unavailable_reason(self.settings)
+        if getattr(self._cfg, 'enable_flashinfer', False):
+            reason = flashinfer_unavailable_reason(self._cfg)
             if reason is None:
                 use_flashinfer = True
             else:
                 note = f'FlashInfer requested but not used: {reason}'
-                logger.warning('%s; using %s', note, self.settings.attention_implementation)
+                logger.warning('%s; using %s', note, self._cfg.attention_implementation)
 
         try:
-            configured_attn = normalize_attention_implementation(self.settings.attention_implementation)
+            configured_attn = normalize_attention_implementation(self._cfg.attention_implementation)
         except ValueError as exc:
             note = f'{exc} Falling back to sdpa.'
             logger.warning(note)
@@ -704,24 +951,25 @@ class OmniVoiceSynthesizer:
                 allow_fp8=True,
             )
 
-        if backend == 'flex_attention' and str(self.settings.preferred_device).startswith('cuda'):
-            kernel_options = flex_kernel_options_for_device(torch, self.settings.preferred_device)
+        if backend == 'flex_attention' and str(self._cfg.preferred_device).startswith('cuda'):
+            kernel_options = flex_kernel_options_for_device(torch, self._cfg.preferred_device)
             if kernel_options and install_flex_kernel_options(model, kernel_options):
                 logger.info('flex_attention kernel options for this GPU: %s', kernel_options)
 
         if note is None and not use_flashinfer and backend != configured_attn:
             note = f'{configured_attn} failed to load; using {backend}'
-        self.attention_backend = backend
-        self.attention_backend_note = note
-        logger.info('model=%s attention backend=%s', model_id, backend)
+        slot.attention_backend = backend
+        slot.attention_backend_note = note
+        slot.uses_flashinfer = use_flashinfer
+        logger.info('model=%s device=%s dtype=%s attention backend=%s', model_id, self._cfg.preferred_device, self._cfg.torch_dtype, backend)
 
-        if getattr(self.settings, 'packed_cfg', True) and not use_flashinfer:
+        if getattr(self._cfg, 'packed_cfg', True) and not use_flashinfer:
             # One row per item [cond | uncond] instead of 2B padded rows (packed_decode). Installed before the
             # compile and the warm-up, so the warm-up compiles the shapes real requests use.
             if packed_decode.install(model):
-                graph_rows = max(0, int(getattr(self.settings, 'cuda_graph_max_rows', 0) or 0))
+                graph_rows = max(0, int(getattr(self._cfg, 'cuda_graph_max_rows', 0) or 0))
                 packed_decode.set_graph_rows(model, graph_rows)
-                length_bucket = max(0, int(getattr(self.settings, 'packed_length_bucket', 0) or 0))
+                length_bucket = max(0, int(getattr(self._cfg, 'packed_length_bucket', 0) or 0))
                 packed_decode.set_length_bucket(model, length_bucket)
                 logger.info(
                     'packed CFG decoding active (CUDA graph replay up to %s rows, length bucket %s)',
@@ -730,16 +978,21 @@ class OmniVoiceSynthesizer:
                 )
         # torch.compile would trace around FlashInfer's patched forwards and planned
         # wrapper; upstream runs that path eager.
-        if getattr(self.settings, 'compile_model', False) and not use_flashinfer:
+        if getattr(self._cfg, 'compile_model', False) and not use_flashinfer:
             self._compile_model(model)
 
         self._install_urgent_hook(model)
-        self._model = model
-        self._loaded_model_id = model_id
-        self._loaded_model_source = model_source
+        slot.model = model
+        slot.served_id = model_id
+        slot.source = model_source
+        allocated_after = self._allocated_mb()
+        if allocated_before is not None and allocated_after is not None:
+            slot.vram_mb = max(0, allocated_after - allocated_before)
+        slot.state = 'ready'
+        slot.error = None
         self.sample_rate = int(getattr(model, 'sampling_rate', self.settings.sample_rate) or self.settings.sample_rate)
 
-        if getattr(self.settings, 'warmup_on_startup', True):
+        if getattr(self._cfg, 'warmup_on_startup', True):
             self._run_warmup_inference(model_id, None)
             # Warmup bypasses the per-batch trim, so its reserved-pool spike would stay
             # pinned right after startup (the ~9GB-at-load the operator sees). Release it
@@ -761,7 +1014,7 @@ class OmniVoiceSynthesizer:
     ) -> tuple[Any, str]:
         """Load the checkpoint; returns (model, attn_implementation actually used)."""
         kwargs = {
-            'device_map': 'auto' if self.settings.enable_cpu_offload else self.settings.preferred_device,
+            'device_map': 'auto' if self._cfg.enable_cpu_offload else self._cfg.preferred_device,
             'dtype': dtype,
             'attn_implementation': attn_implementation,
             'load_asr': False,
@@ -777,7 +1030,7 @@ class OmniVoiceSynthesizer:
                 logger.info('fp8 quantized load succeeded for model=%s', model_id)
             except Exception as exc:
                 # Never let an experimental fp8 load brick startup: fall back to the dtype below.
-                logger.warning('fp8 quantized load failed (%s); falling back to dtype=%s', exc, self.settings.torch_dtype)
+                logger.warning('fp8 quantized load failed (%s); falling back to dtype=%s', exc, self._cfg.torch_dtype)
                 self._trim_cuda_cache_sync()
                 model = None
 
@@ -822,7 +1075,7 @@ class OmniVoiceSynthesizer:
             return
         if importlib.util.find_spec('triton') is None:
             logger.warning('torch.compile skipped because Triton is not installed in this environment.')
-            self.settings.compile_model = False
+            self._set_for_model('compile_model', False)
             return
         try:
             import torch._dynamo
@@ -858,7 +1111,7 @@ class OmniVoiceSynthesizer:
             logger.info('torch.compile enabled for OmniVoice model (cudagraphs=%s).', 'on' if use_cudagraphs else 'off')
         except Exception as exc:
             logger.warning('torch.compile failed and was disabled: %s', exc)
-            self.settings.compile_model = False
+            self._set_for_model('compile_model', False)
 
     def _run_warmup_inference(self, model_id: str, request: SpeechRequest | None) -> None:
         if self._model is None:
@@ -932,8 +1185,9 @@ class OmniVoiceSynthesizer:
                 'Install the pinned Windows runtime versions from docs/RUNTIME_VERSIONS.md.'
             ) from exc
 
-        preferred_device = normalize_runtime_device(self.settings.preferred_device)
-        self.settings.preferred_device = preferred_device
+        preferred_device = normalize_runtime_device(self._cfg.preferred_device)
+        if self._cfg.preferred_device != preferred_device:
+            self._set_for_model('preferred_device', preferred_device)
         cuda_index = _cuda_index_for_device(preferred_device)
 
         if cuda_index is not None and not torch.cuda.is_available():
@@ -959,6 +1213,8 @@ class OmniVoiceSynthesizer:
 
     def _resolve_model_source(self, model_id: str) -> tuple[str, dict[str, Any]]:
         self.settings.models_root_dir.mkdir(parents=True, exist_ok=True)
+        if model_id.startswith('local/') and not _safe_local_name(model_id[len('local/'):]):
+            raise RuntimeError(f'Custom model {model_id} is not a folder name under the model directory.')
         # Custom finetuned checkpoints are addressed as 'local/<dirname>' and live under
         # models_root_dir/<dirname> (a full HF-format dir written by the omnivoice trainer's
         # save_pretrained). Resolving to that dir forces ensure_model() to reload real weights
@@ -988,14 +1244,14 @@ class OmniVoiceSynthesizer:
             'float32': torch.float32,
             'fp8': bf16,  # fp8 keeps bf16 as the compute dtype; weights quantized via quant config
         }
-        return mapping.get(self.settings.torch_dtype.lower(), torch.float16)
+        return mapping.get(self._cfg.torch_dtype.lower(), torch.float16)
 
     def _fp8_quant_config_if_requested(self) -> Any | None:
         """Experimental: when torch_dtype == 'fp8', quantize the model at load time via
         transformers FineGrainedFP8Config (RTX 50xx has native fp8 tensor cores); compute
         dtype stays bf16. Returns None unless fp8 is selected / the config class is missing.
         Audio quality MUST be verified -- fp8 on the diffusion head can degrade output."""
-        if (self.settings.torch_dtype or '').lower() != 'fp8':
+        if (self._cfg.torch_dtype or '').lower() != 'fp8':
             return None
         # finegrained-fp8 inference needs HF `kernels` at generate() time. Without it the
         # model loads but every synthesis raises ImportError -- so only engage fp8 when
@@ -1020,36 +1276,69 @@ class OmniVoiceSynthesizer:
             return None
 
     def _release_model(self) -> None:
-        self._model = None
-        self._loaded_model_id = None
-        self._loaded_model_source = None
-        self.attention_backend = None
-        self.attention_backend_note = None
+        """Release every model (unload of the whole engine)."""
+        for key in list(self._slots):
+            self._release_key_sync(key)
         _reset_flashinfer_context()
         self.store.prompt_cache.clear()
         self._trim_cuda_cache_sync()
 
+    def _release_key_sync(self, key: str) -> None:
+        slot = self._slots.pop(key, None)
+        if slot is not None:
+            self._release_slot(slot)
+
+    def _release_slot(self, slot: _ModelSlot) -> None:
+        """Drop one model: its weights, its clone prompts and the CUDA cache of its device. Nothing global is reset
+        (no compile cache, no other model's prompts), so the other models keep serving as they were."""
+        uses_flashinfer = slot.uses_flashinfer
+        slot.model = None
+        slot.served_id = None
+        slot.source = None
+        slot.attention_backend = None
+        slot.attention_backend_note = None
+        slot.uses_flashinfer = False
+        slot.vram_mb = None
+        slot.state = 'unloaded'
+        if uses_flashinfer and not any(other.uses_flashinfer for other in self._resident_slots()):
+            _reset_flashinfer_context()
+        prefix = f'{slot.key}|'
+        for cache_key in [key for key in self.store.prompt_cache if isinstance(key, str) and key.startswith(prefix)]:
+            self.store.prompt_cache.pop(cache_key, None)
+        with self._using(slot):
+            self._trim_cuda_cache_sync()
+
     def resident_models(self) -> set[str]:
-        """Alias model_ids served by the currently resident checkpoint.
+        """The model ids the resident checkpoints serve.
 
         All OmniVoice aliases (AutoVoice/VoiceDesign/Base) share a single checkpoint,
-        so when any one is loaded they are all effectively resident -- only the task
+        so when one is loaded they are all effectively resident -- only the task
         type differs per request. Used so a task-type switch is not reported as a
         cold 'warming' model reload."""
-        if self._model is None:
-            return set()
-        return set(self.settings.supported_models)
+        from .model_routing import served_ids
+
+        resident: set[str] = set()
+        for slot in self._resident_slots():
+            resident.update(served_ids(self.settings, slot.entry_id))
+        return resident
 
     def _free_memory_sync(self) -> dict[str, int | str | bool | None]:
-        before = query_nvidia_smi(self.settings.preferred_device)
+        slot = self._default_slot()
+        if slot is not None:
+            with self._using(slot):
+                return self._free_memory_on_current()
+        return self._free_memory_on_current()
+
+    def _free_memory_on_current(self) -> dict[str, int | str | bool | None]:
+        before = query_nvidia_smi(self._cfg.preferred_device)
         before_used = int(before.get('memory_used_mb') or 0)
         self.store.prompt_cache.clear()
         self._trim_cuda_cache_sync(reset_compile_cache=True)
-        after = query_nvidia_smi(self.settings.preferred_device)
+        after = query_nvidia_smi(self._cfg.preferred_device)
         after_used = int(after.get('memory_used_mb') or 0)
         return {
             'ok': True,
-            'message': 'CUDA and compile caches trimmed; loaded model remains in memory.',
+            'message': 'CUDA and compile caches trimmed; loaded models remain in memory.',
             'memory_before_mb': before_used,
             'memory_after_mb': after_used,
             'memory_total_mb': int(after.get('memory_total_mb') or before.get('memory_total_mb') or 0),
@@ -1077,7 +1366,7 @@ class OmniVoiceSynthesizer:
                 except Exception:
                     pass
         try:
-            cuda_index = _cuda_index_for_device(self.settings.preferred_device)
+            cuda_index = _cuda_index_for_device(self._cfg.preferred_device)
         except ValueError:
             return
         if cuda_index is None:
@@ -1085,7 +1374,8 @@ class OmniVoiceSynthesizer:
         if not self._torch.cuda.is_available():
             return
         # The CUDA graph pool is invisible to empty_cache while it lives: drop it so the trim returns its blocks too.
-        packed_decode.release_graph_pool()
+        # Only this device's pool: one generate runs at a time, so no graph of it is live between generates.
+        packed_decode.release_graph_pool(f'cuda:{cuda_index}')
         try:
             if cuda_index < self._torch.cuda.device_count():
                 self._torch.cuda.set_device(cuda_index)
@@ -1103,8 +1393,14 @@ class OmniVoiceSynthesizer:
                 pass
 
     def _generate_batch_sync(self, items: list[BatchSynthesisItem], trim_after: bool = True) -> list[BatchSynthesisResult]:
-        if self._model is None:
+        # The batch runs on the model that serves its requests (the queue batches one model at a time).
+        slot = self._slot_for_model(items[0].request.model) if items else None
+        if slot is None or slot.model is None:
             raise RuntimeError('No model loaded. Call ensure_model before generation.')
+        with self._using(slot):
+            return self._generate_on_current(items, trim_after)
+
+    def _generate_on_current(self, items: list[BatchSynthesisItem], trim_after: bool) -> list[BatchSynthesisResult]:
 
         texts = [item.text.strip() for item in items]
         if any(not text for text in texts):
@@ -1187,18 +1483,14 @@ class OmniVoiceSynthesizer:
     def _generation_kwargs(self, items: list[BatchSynthesisItem]) -> dict[str, Any]:
         request = items[0].request
         metadata = request.metadata or {}
+        # The model's own values where it has them (loaded_models overrides), else the global ones as they are now.
         candidates = {
-            'num_step': self.settings.num_step,
-            'guidance_scale': self.settings.guidance_scale,
-            'duration': self.settings.duration,
-            't_shift': self.settings.t_shift,
-            'denoise': self.settings.denoise,
-            'preprocess_prompt': self.settings.preprocess_prompt,
-            'postprocess_output': self.settings.postprocess_output,
-            'audio_chunk_duration': self.settings.audio_chunk_duration,
-            'audio_chunk_threshold': self.settings.audio_chunk_threshold,
-            'position_temperature': self.settings.position_temperature,
-            'class_temperature': self.settings.class_temperature,
+            name: self._live(name)
+            for name in (
+                'num_step', 'guidance_scale', 'duration', 't_shift', 'denoise', 'preprocess_prompt',
+                'postprocess_output', 'audio_chunk_duration', 'audio_chunk_threshold', 'position_temperature',
+                'class_temperature',
+            )
         }
         result = {key: metadata.get(key, value) for key, value in candidates.items() if metadata.get(key, value) is not None}
         speed = metadata.get('speed', request.speed)
@@ -1285,7 +1577,8 @@ class OmniVoiceSynthesizer:
             ref_text = (request.ref_text or '').strip()
             if not ref_text:
                 raise RuntimeError('OmniVoice cloning requires ref_text with ref_audio.')
-            key = hashlib.sha1(
+            # Prefixed with the checkpoint: releasing one model drops only its prompts.
+            key = self._prompt_cache_prefix() + '|' + hashlib.sha1(
                 '|'.join(
                     [self._loaded_model_id or '', request.ref_audio[:256], ref_text, str(self._preprocess_prompt_enabled())]
                 ).encode('utf-8')
@@ -1308,7 +1601,7 @@ class OmniVoiceSynthesizer:
         raise RuntimeError('Base voice cloning requires a saved custom voice profile or ref_audio + ref_text.')
 
     def _clone_prompt_from_profile(self, profile: VoiceProfileRecord, *, ref_text: str) -> Any:
-        key = self._voice_prompt_cache_key(profile=profile, model_id=self._loaded_model_id or '', ref_text=ref_text)
+        key = self._voice_prompt_cache_key(profile=profile, model_id=self._prompt_cache_prefix(), ref_text=ref_text)
         cached = self.store.prompt_cache.get(key)
         if cached is not None:
             return cached
@@ -1325,6 +1618,10 @@ class OmniVoiceSynthesizer:
             prompt = {'ref_audio': audio, 'ref_text': ref_text}
         self.store.prompt_cache[key] = prompt
         return prompt
+
+    def _prompt_cache_prefix(self) -> str:
+        slot = self._view_slot()
+        return slot.key if slot is not None else (self._loaded_model_id or '')
 
     def _voice_prompt_cache_key(self, *, profile: VoiceProfileRecord, model_id: str, ref_text: str) -> str:
         fingerprint = hashlib.sha1(profile.audio_bytes or b'').hexdigest()
@@ -1448,6 +1745,7 @@ def build_synthesizer(settings: Settings, store: InMemoryStore) -> Any:
         # One checkpoint serves here: expose only it, with its catalog voices as built-in voices.
         settings.supported_models = [settings.phonon_model_id]
         settings.active_model = settings.phonon_model_id
+        settings.loaded_models = [{'id': settings.phonon_model_id}]
         settings.built_in_voices = [*settings.built_in_voices, *synthesizer.voice_names()]
         store.active_model = settings.phonon_model_id
         return synthesizer
@@ -1460,6 +1758,7 @@ def build_synthesizer(settings: Settings, store: InMemoryStore) -> Any:
         # OpenAI voice routing treat it exactly like OmniVoice-Base. Voice profiles stay loaded.
         settings.supported_models = [MING_BASE_ALIAS]
         settings.active_model = MING_BASE_ALIAS
+        settings.loaded_models = [{'id': MING_BASE_ALIAS}]
         store.active_model = MING_BASE_ALIAS
         return synthesizer
     if settings.runtime_backend.lower() in AUDIO8_VARIANTS:
@@ -1469,6 +1768,7 @@ def build_synthesizer(settings: Settings, store: InMemoryStore) -> Any:
         synthesizer = Audio8Synthesizer(settings=settings, store=store, variant=settings.runtime_backend.lower())
         settings.supported_models = [synthesizer.base_alias]
         settings.active_model = synthesizer.base_alias
+        settings.loaded_models = [{'id': synthesizer.base_alias}]
         store.active_model = synthesizer.base_alias
         return synthesizer
     if settings.runtime_backend.lower() != 'omnivoice':

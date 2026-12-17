@@ -23,7 +23,7 @@ input tensors already live for the whole generate and are updated in place, whic
 batches are GPU-bound (2-3 % gain measured at 3-4 rows) and keep the direct path.
 
 Graph memory: captured activations live in a private allocator pool that the idle cache trim cannot see. All graphs
-share one pool, kept alive by a trivial keep-alive graph (a pool dies with its last graph), so consecutive small
+of one device share one pool, kept alive by a trivial keep-alive graph (a pool dies with its last graph), so consecutive small
 generates reuse the same blocks: about 90 MB for 1 row and 230 MB for 2 rows of ~7 s sentences. The pool stays
 while requests keep coming, also across larger direct batches (handing it back there would make the large batch
 re-acquire its working set from the driver); ``release_graph_pool`` drops it, and the synthesizer calls that before
@@ -46,11 +46,11 @@ _GRAPH_SEEN_ATTR = '_g3_graph_seen_rows'
 _STEP_BOUNDARY_ATTR = '_g3_step_boundary'
 _LENGTH_BUCKET_ATTR = '_g3_length_bucket'
 
-# Shared by all graphs of the process (one model is resident at a time, one generate runs at a time; a stream's
-# urgent first sentence nests inside a running generate on the same thread).
-_capture_stream: Any = None
-_graph_pool: Any = None
-_keep_alive: Any = None
+# Shared by all graphs on one CUDA device (one generate runs at a time; a stream's urgent first sentence nests inside a
+# running generate on the same thread). Keyed by device: models on different cards each capture on their own.
+_capture_streams: dict[str, Any] = {}
+_graph_pools: dict[str, Any] = {}
+_keep_alives: dict[str, Any] = {}
 _graph_disabled: str | None = None
 
 
@@ -77,53 +77,63 @@ def set_step_boundary(model: Any, callback: Callable[[], None] | None) -> None:
     setattr(model, _STEP_BOUNDARY_ATTR, callback)
 
 
-def graph_pool_active() -> bool:
-    return _graph_pool is not None
+def graph_pool_active(device: Any = None) -> bool:
+    if device is None:
+        return bool(_graph_pools)
+    return _device_key(device) in _graph_pools
 
 
 def graph_disabled_reason() -> str | None:
     return _graph_disabled
 
 
-def release_graph_pool() -> bool:
-    """Drop the shared graph pool; its blocks return to the driver with the next ``torch.cuda.empty_cache()``.
+def _device_key(device: Any) -> str:
+    text = str(device)
+    return 'cuda:0' if text == 'cuda' else text
+
+
+def release_graph_pool(device: Any = None) -> bool:
+    """Drop the graph pool of ``device`` (None: of every device); its blocks return to the driver with the next
+    ``torch.cuda.empty_cache()``.
 
     Only between generates or before a generate's first capture: a live graph of a running generate keeps the pool.
     Returns True if there was a pool.
     """
-    global _graph_pool, _keep_alive
-    had = _graph_pool is not None
-    _keep_alive = None
-    _graph_pool = None
+    keys = list(_graph_pools) if device is None else [_device_key(device)]
+    had = False
+    for key in keys:
+        had = _graph_pools.pop(key, None) is not None or had
+        _keep_alives.pop(key, None)
     return had
 
 
 def _ensure_graph_pool(device: Any) -> None:
-    global _capture_stream, _graph_pool, _keep_alive
-    if _capture_stream is None:
-        _capture_stream = torch.cuda.Stream(device=device)
-    if _graph_pool is not None:
+    key = _device_key(device)
+    if key not in _capture_streams:
+        _capture_streams[key] = torch.cuda.Stream(device=device)
+    if key in _graph_pools:
         return
     pool = torch.cuda.graph_pool_handle()
     keep = torch.cuda.CUDAGraph()
     torch.cuda.synchronize()
-    with torch.cuda.stream(_capture_stream):
+    with torch.cuda.stream(_capture_streams[key]):
         keep.capture_begin(pool=pool)
         try:
             anchor = torch.zeros(1, device=device) + 1
         finally:
             keep.capture_end()
-    _graph_pool = pool
-    _keep_alive = (keep, anchor)
+    _graph_pools[key] = pool
+    _keep_alives[key] = (keep, anchor)
 
 
 def _capture_forward(device: Any, forward: Callable[[], torch.Tensor]) -> tuple[Any, torch.Tensor]:
     """Record one forward (not executed) into a graph on the capture stream; ``replay`` runs it."""
     _ensure_graph_pool(device)
+    key = _device_key(device)
     graph = torch.cuda.CUDAGraph()
     torch.cuda.synchronize()
-    with torch.cuda.stream(_capture_stream):
-        graph.capture_begin(pool=_graph_pool)
+    with torch.cuda.stream(_capture_streams[key]):
+        graph.capture_begin(pool=_graph_pools[key])
         try:
             out = forward()
         finally:
@@ -234,7 +244,7 @@ def _packed_generate_iterative(self: Any, task: Any, gen_config: Any) -> list[to
                         _graph_disabled = f'{type(exc).__name__}: {exc}'
                         logger.warning('CUDA graph capture failed, direct launches from now on: %s', _graph_disabled)
                         graph, graph_logits, use_graph = None, None, False
-                        release_graph_pool()
+                        release_graph_pool(self.device)
                 if graph is not None:
                     graph.replay()
                     logits = graph_logits

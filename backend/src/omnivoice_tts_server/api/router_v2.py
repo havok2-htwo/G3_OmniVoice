@@ -26,7 +26,7 @@ from ..audio_export import (
     wav_to_mp3,
     wav_to_opus,
 )
-from ..config import AUDIO8_SETTINGS_FIELDS, save_runtime_settings
+from ..config import AUDIO8_SETTINGS_FIELDS, MODEL_OVERRIDE_FIELDS, clean_loaded_models, save_runtime_settings
 from ..engines import (
     MING_REPO_ID,
     SERVER_SETTINGS_FIELDS,
@@ -46,6 +46,8 @@ from ..engines import (
     tuned_values,
 )
 from ..domain.models import (
+    CapabilityModel,
+    LoadedModelState,
     BatchSnapshot,
     BenchmarkRunCreateRequest,
     BenchmarkRunResponse,
@@ -91,6 +93,18 @@ from ..domain.models import (
     WerBenchmarkCreateRequest,
     WerBenchmarkDeviationsResponse,
     WerBenchmarkRunResponse,
+)
+from ..model_routing import (
+    OMNIVOICE_ALIASES,
+    OMNIVOICE_MODEL_ID,
+    ModelNotLoadedError,
+    canonical_model,
+    checkpoint_key,
+    default_model_id,
+    loaded_entries,
+    loaded_model_ids,
+    model_overrides,
+    served_entry,
 )
 from ..domain.state import (
     SEED_ENGINES,
@@ -139,6 +153,7 @@ from ..services_v2 import (
     RequestTooLargeError,
     TranscriptionService,
     WerBenchmarkService,
+    spawn_tracked_task,
 )
 from ..finetune import FinetuneService, FinetuneTrainer
 from ..finetune.registry import get_checkpoint
@@ -282,6 +297,14 @@ def _supported_task_types(model_id: str) -> list[TaskType]:
     return [TaskType.custom_voice]
 
 
+def _listed_task_types(model_id: str) -> list[TaskType]:
+    """The task types a listed model serves: the OmniVoice checkpoint all three (the request's task_type picks one),
+    every other model its own."""
+    if checkpoint_key(model_id) == OMNIVOICE_MODEL_ID:
+        return [TaskType.base, TaskType.custom_voice, TaskType.voice_design]
+    return _supported_task_types(model_id)
+
+
 def _effective_task_type(model_id: str | None, request_task_type: TaskType | None) -> TaskType:
     if request_task_type is not None:
         return request_task_type
@@ -306,6 +329,9 @@ def _settings_response(settings: Any, synthesizer: Any = None, switcher: Any = N
     return ServerSettingsResponse(
         model_directory=str(settings.models_root_dir),
         default_model=settings.active_model,
+        loaded_models=[dict(entry) for entry in loaded_entries(settings)],
+        model_override_fields=list(MODEL_OVERRIDE_FIELDS),
+        model_states=_model_states(settings, synthesizer),
         default_voice=settings.default_voice,
         whisper_base_url=settings.whisper_base_url,
         whisper_path='',
@@ -381,6 +407,36 @@ def _settings_response(settings: Any, synthesizer: Any = None, switcher: Any = N
     )
 
 
+def _synth_resident(synthesizer: Any, model_id: str) -> bool:
+    """`model_id` is in memory now, asked from the synthesizer itself."""
+    resident_fn = getattr(synthesizer, 'model_resident', None)
+    if callable(resident_fn):
+        return bool(resident_fn(model_id))
+    models_fn = getattr(synthesizer, 'resident_models', None)
+    if callable(models_fn):
+        try:
+            return model_id in set(models_fn())
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def _model_states(settings: Any, synthesizer: Any) -> list[LoadedModelState]:
+    default = default_model_id(settings)
+    states_fn = getattr(synthesizer, 'model_states', None)
+    if callable(states_fn):
+        return [LoadedModelState(**state, default=state['id'] == default) for state in states_fn()]
+    states = []
+    for entry in loaded_entries(settings):
+        loaded = _synth_resident(synthesizer, entry['id'])
+        states.append(LoadedModelState(
+            id=entry['id'], state='ready' if loaded else 'unloaded', loaded=loaded, default=entry['id'] == default,
+            device=entry.get('preferred_device', settings.preferred_device),
+            torch_dtype=entry.get('torch_dtype', settings.torch_dtype),
+        ))
+    return states
+
+
 def _engine_switcher(request: Request) -> Any:
     return getattr(request.app.state, 'engine_switcher', None)
 
@@ -454,17 +510,21 @@ def _voice_items(request: Request, *, include_details: bool = False) -> list[Voi
 
 
 def _model_items(request: Request) -> list[ModelInfo]:
+    """What clients can name: the loaded models (settings.loaded_models, default first), by their own ids only. The
+    task variants of the OmniVoice checkpoint (AutoVoice, VoiceDesign) are not listed; a request naming one of them is
+    still served by that checkpoint, so older clients keep working. Never a model that is not loaded."""
     settings = request.app.state.settings
-    store = request.app.state.store
-    active = store.active_model or settings.active_model
+    synthesizer = getattr(request.app.state, 'synthesizer', None)
+    default = default_model_id(settings)
     return [
         ModelInfo(
-            model_id=model,
-            loaded=model in store.models_loaded or model == active,
-            active=model == active,
-            task_types=_supported_task_types(model),
+            model_id=model_id,
+            loaded=_synth_resident(synthesizer, model_id),
+            active=model_id == default,
+            default=model_id == default,
+            task_types=_listed_task_types(model_id),
         )
-        for model in settings.supported_models
+        for model_id in loaded_model_ids(settings)
     ]
 
 
@@ -478,12 +538,11 @@ def _resolve_openai_model(request: Request, raw_model: str | None) -> str | None
     requested = (raw_model or '').strip()
     if not requested:
         return None
-    lowered = requested.casefold()
-    for model_id in settings.supported_models:
-        if lowered == model_id.casefold():
-            return model_id
-    # OpenAI aliases (tts-1, tts-1-hd, gpt-4o-mini-tts, ...) and unknown ids fall
-    # back to the active model instead of failing at load time.
+    # A model no loaded model serves is a 404 (ModelNotLoadedError), never a load.
+    model = canonical_model(settings, requested)
+    if model in loaded_model_ids(settings) or model in OMNIVOICE_ALIASES:
+        return model
+    # OpenAI's names (tts-1, tts-1-hd, gpt-4o-mini-tts) and the other engines' aliases mean the default model.
     return None
 
 
@@ -512,10 +571,15 @@ def _coerce_openai_speech_request(request: Request, payload: SpeechRequest) -> S
     settings = request.app.state.settings
     voice, profile = _resolve_openai_voice(request, payload.voice)
     model = _resolve_openai_model(request, payload.model)
+    update: dict[str, Any] = {'model': model, 'voice': voice}
     if profile is not None:
-        # Custom voice profiles only synthesize through the Base (voice clone) alias.
-        model = next((m for m in settings.supported_models if m.endswith('Base')), model)
-    return payload.model_copy(update={'model': model, 'voice': voice})
+        if model and model.startswith('local/'):
+            # A loaded finetune the client named: it clones the profile itself.
+            update['task_type'] = payload.task_type or TaskType.base
+        else:
+            # Custom voice profiles only synthesize through the Base (voice clone) alias.
+            update['model'] = next((m for m in settings.supported_models if m.endswith('Base')), model)
+    return payload.model_copy(update=update)
 
 
 def _openai_model_entries(request: Request) -> list[dict[str, Any]]:
@@ -527,6 +591,8 @@ def _openai_model_entries(request: Request) -> list[dict[str, Any]]:
             'owned_by': 'omnivoice-local',
             'name': item.model_id,
             'active': item.active,
+            'default': item.default,
+            'loaded': item.loaded,
         }
         for item in _model_items(request)
     ]
@@ -965,6 +1031,10 @@ async def _submit_or_429(
     if switcher is not None:
         # During a live engine switch new requests wait and then go to the new engine.
         await switcher.wait_ready()
+    # Only a model the admin loaded may be named (ModelNotLoadedError -> 404); nothing is loaded for a request.
+    model = canonical_model(queue.settings, payload.model)
+    if model != payload.model:
+        payload = payload.model_copy(update={'model': model})
     # A model id the active engine does not serve (e.g. an OmniVoice id while Ming runs) uses its default.
     payload = map_speech_request(queue.settings, payload)
     try:
@@ -1085,12 +1155,13 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
         # Fail before anything is applied when the engine cannot be switched to.
         _check_engine_target(request, switch_target)
     previous_tuned = tuned_values(settings)
+    previous_loaded = loaded_entries(settings)
 
-    if payload.default_model is not None:
-        if payload.default_model not in settings.supported_models:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Unsupported default model')
-        settings.active_model = payload.default_model
-        store.active_model = payload.default_model
+    if payload.loaded_models is not None or payload.default_model is not None:
+        entries, default = _requested_loaded_models(settings, payload)
+        settings.loaded_models = entries
+        settings.active_model = default
+        store.active_model = default
     if payload.default_voice is not None:
         settings.default_voice = payload.default_voice
     if payload.model_directory is not None:
@@ -1239,7 +1310,90 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
     save_runtime_settings(settings)
     if switch_target is not None:
         await _start_engine_switch(request, switch_target)
+    elif loaded_entries(settings) != previous_loaded:
+        _apply_loaded_models(request)
     return _settings_response_for(request)
+
+
+def _requested_loaded_models(settings: Any, payload: ServerSettingsUpdateRequest) -> tuple[list[dict[str, Any]], str]:
+    """(loaded_models, default) after a settings PUT; HTTP 400 for anything the server would not serve.
+
+    loaded_models replaces the whole list. A PUT with only default_model (older admin pages) makes that model the
+    default: a loaded one directly, any other catalog model takes the place of the default entry (of the entry of the
+    same checkpoint, keeping its overrides)."""
+    current = loaded_entries(settings)
+    spec = engine_spec(settings.runtime_backend)
+    if payload.loaded_models is not None:
+        try:
+            entries = clean_loaded_models(list(payload.loaded_models), strict=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if not entries:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='loaded_models needs at least one model')
+        if spec is not None and not spec.native_model_ids and [entry['id'] for entry in entries] != [entry['id'] for entry in current]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f'{spec.label} serves one model; loaded_models can be changed on OmniVoice.',
+            )
+    else:
+        entries = [dict(entry) for entry in current]
+    keys: set[str] = set()
+    for entry in entries:
+        if entry['id'] not in settings.supported_models:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported model {entry['id']!r}: not a model of this server",
+            )
+        key = checkpoint_key(entry['id'])
+        if key in keys:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=f"{entry['id']} is the same checkpoint as another loaded model",
+            )
+        keys.add(key)
+        try:
+            if 'preferred_device' in entry:
+                entry['preferred_device'] = normalize_runtime_device(entry['preferred_device'])
+            if 'torch_dtype' in entry:
+                entry['torch_dtype'] = normalize_torch_dtype(entry['torch_dtype'])
+            if 'attention_implementation' in entry:
+                entry['attention_implementation'] = normalize_attention_implementation(entry['attention_implementation'])
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{entry['id']}: {exc}") from exc
+    ids = [entry['id'] for entry in entries]
+    default = payload.default_model
+    if default is None:
+        default = settings.active_model if settings.active_model in ids else ids[0]
+    elif default not in settings.supported_models:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='Unsupported default model')
+    elif default not in ids:
+        if payload.loaded_models is not None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail='default_model must be one of loaded_models')
+        same = next((entry for entry in entries if checkpoint_key(entry['id']) == checkpoint_key(default)), None)
+        if same is not None:
+            same['id'] = default
+        else:
+            entries[0] = {'id': default}
+    return entries, default
+
+
+def _apply_loaded_models(request: Request) -> None:
+    """Load added models, release removed ones, reload the one whose overrides changed: in the background, so the save
+    returns at once (model_states shows loading/ready/failed per model). The other models keep serving meanwhile."""
+    state = request.app.state
+    apply = getattr(state.synthesizer, 'apply_loaded_models', None)
+    if not callable(apply):
+        return
+
+    async def run() -> None:
+        try:
+            await apply()
+        finally:
+            state.store.models_loaded.clear()
+            resident = getattr(state.synthesizer, 'resident_models', None)
+            if callable(resident):
+                state.store.models_loaded.update(resident())
+            await state.events.publish('dashboard.snapshot', {'reason': 'models.applied'})
+
+    spawn_tracked_task(state.store, run(), label='apply loaded_models')
 
 
 @admin.get('/runtime/devices', response_model=RuntimeDeviceListResponse)
@@ -1392,21 +1546,33 @@ async def admin_vllm_models(request: Request, base_url: str | None = None) -> Vl
     return VllmModelsResponse(ok=bool(models), base_url=target_base_url, models=models, selected_model=selected, error=None if models else 'vLLM returned no models.')
 
 
-def _select_admin_model(request: Request, model_id: str) -> None:
-    """An admin model action names the selection. An id the active engine does not list changes nothing: it would end
-    up in the settings draft and fail the next save."""
+def _admin_model(request: Request, model: str | None) -> str:
+    """The loaded model an admin model action names (None = the default). Admin actions act on loaded_models only and
+    never change it or the default: a model that is not in loaded_models is a 409 (add it on the Models page)."""
     settings = request.app.state.settings
-    if model_id in settings.supported_models:
-        settings.active_model = model_id
-    request.app.state.store.active_model = settings.active_model
+    requested = (model or '').strip() or None
+    if served_entry(settings, requested) is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{requested} is not in loaded_models; add it to the loaded models first.",
+        )
+    return requested or settings.active_model
+
+
+def _refresh_models_loaded(request: Request, fallback: str | None = None) -> None:
+    store = request.app.state.store
+    store.models_loaded.clear()
+    resident = getattr(request.app.state.synthesizer, 'resident_models', None)
+    if callable(resident):
+        store.models_loaded.update(resident())
+    elif fallback:
+        store.models_loaded.add(fallback)
 
 
 @admin.post('/models/preload', response_model=ModelOperationResponse)
 async def admin_preload_model(request: Request, payload: ModelOperationRequest) -> ModelOperationResponse:
-    model_id, warm_ms = await request.app.state.synthesizer.preload(payload.model or request.app.state.settings.active_model)
-    _select_admin_model(request, model_id)
-    request.app.state.store.models_loaded.clear()
-    request.app.state.store.models_loaded.add(model_id)
+    model_id, warm_ms = await request.app.state.synthesizer.preload(_admin_model(request, payload.model))
+    _refresh_models_loaded(request, model_id)
     await request.app.state.events.publish('dashboard.snapshot', {'reason': 'model.preloaded', 'model': model_id})
     return ModelOperationResponse(ok=True, model=model_id, warm_ms=warm_ms, message='Model preloaded.')
 
@@ -1451,7 +1617,7 @@ async def admin_delete_model_cache(request: Request, payload: ModelDownloadReque
 async def admin_warmup_model(request: Request, payload: ModelOperationRequest) -> ModelOperationResponse:
     warmup_request = SpeechRequest(
         input='Warmup.',
-        model=payload.model or request.app.state.settings.active_model,
+        model=_admin_model(request, payload.model),
         task_type=payload.task_type,
         voice=payload.voice,
         instructions=payload.instructions or (
@@ -1460,28 +1626,27 @@ async def admin_warmup_model(request: Request, payload: ModelOperationRequest) -
         language=payload.language or 'Auto',
     )
     model_id, warm_ms = await request.app.state.synthesizer.warmup(warmup_request.model, warmup_request)
-    _select_admin_model(request, model_id)
-    request.app.state.store.models_loaded.clear()
-    request.app.state.store.models_loaded.add(model_id)
+    _refresh_models_loaded(request, model_id)
     await request.app.state.events.publish('dashboard.snapshot', {'reason': 'model.warmed', 'model': model_id})
     return ModelOperationResponse(ok=True, model=model_id, warm_ms=warm_ms, message='Warmup completed.')
 
 
 @admin.post('/models/unload', response_model=ModelOperationResponse)
 async def admin_unload_model(request: Request, payload: ModelOperationRequest) -> ModelOperationResponse:
-    model_id, warm_ms = await request.app.state.synthesizer.unload()
-    request.app.state.store.models_loaded.clear()
-    _select_admin_model(request, payload.model or request.app.state.settings.active_model)
+    target = _admin_model(request, payload.model)
+    synthesizer = request.app.state.synthesizer
+    # One model where the engine holds several (it stays configured; its next request loads it again).
+    unload_model = getattr(synthesizer, 'unload_model', None)
+    model_id, warm_ms = await (unload_model(target) if callable(unload_model) else synthesizer.unload())
+    _refresh_models_loaded(request)
     await request.app.state.events.publish('dashboard.snapshot', {'reason': 'model.unloaded', 'model': model_id})
     return ModelOperationResponse(ok=True, model=model_id, warm_ms=warm_ms, message='Model unloaded.')
 
 
 @admin.post('/models/reload', response_model=ModelOperationResponse)
 async def admin_reload_model(request: Request, payload: ModelOperationRequest) -> ModelOperationResponse:
-    model_id, warm_ms = await request.app.state.synthesizer.reload(payload.model or request.app.state.settings.active_model)
-    _select_admin_model(request, model_id)
-    request.app.state.store.models_loaded.clear()
-    request.app.state.store.models_loaded.add(model_id)
+    model_id, warm_ms = await request.app.state.synthesizer.reload(_admin_model(request, payload.model))
+    _refresh_models_loaded(request, model_id)
     await request.app.state.events.publish('dashboard.snapshot', {'reason': 'model.reloaded', 'model': model_id})
     return ModelOperationResponse(ok=True, model=model_id, warm_ms=warm_ms, message='Model reloaded.')
 
@@ -1586,10 +1751,16 @@ async def admin_delete_job(request: Request, job_id: str) -> dict[str, bool]:
 async def admin_create_benchmark(request: Request, payload: BenchmarkRunCreateRequest) -> BenchmarkRunResponse:
     service: BenchmarkService = request.app.state.benchmark_service
     settings = request.app.state.settings
+    # Benchmarks run on loaded models only (an unloaded one is a 404, never loaded for the run).
     payload = payload.model_copy(
-        update={'cases': [case.model_copy(update={'request': map_speech_request(settings, case.request)}) for case in payload.cases]}
+        update={'cases': [case.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, case.request))}) for case in payload.cases]}
     )
     return await service.create_run(payload)
+
+
+def _loaded_request(settings: Any, speech: SpeechRequest) -> SpeechRequest:
+    model = canonical_model(settings, speech.model)
+    return speech if model == speech.model else speech.model_copy(update={'model': model})
 
 
 @admin.get('/benchmarks/runs', response_model=list[BenchmarkRunResponse])
@@ -1601,7 +1772,8 @@ async def admin_list_benchmarks(request: Request) -> list[BenchmarkRunResponse]:
 @admin.post('/wer-benchmarks/runs', response_model=WerBenchmarkRunResponse)
 async def admin_create_wer_benchmark(request: Request, payload: WerBenchmarkCreateRequest) -> WerBenchmarkRunResponse:
     service: WerBenchmarkService = request.app.state.wer_benchmark_service
-    payload = payload.model_copy(update={'request': map_speech_request(request.app.state.settings, payload.request)})
+    settings = request.app.state.settings
+    payload = payload.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, payload.request))})
     voice = (payload.request.voice or '').strip()
     if voice:
         store = request.app.state.store
@@ -1872,7 +2044,30 @@ def _capabilities(request: Request) -> CapabilitiesResponse:
         ],
         options=CapabilityOptions(**options),
         option_notes=dict(spec.option_notes),
+        models=_capability_models(request, backend, model, pending),
     )
+
+
+def _capability_models(request: Request, backend: str, model: str, pending: str | None) -> list[CapabilityModel]:
+    """The loaded models, default first; during a switch only the target engine's model (not loaded yet)."""
+    if pending:
+        return [CapabilityModel(id=model, backend=backend, loaded=False, default=True)]
+    settings = request.app.state.settings
+    synthesizer = getattr(request.app.state, 'synthesizer', None)
+    default = default_model_id(settings)
+    # One engine serves every loaded model, so they share its language list.
+    languages = _engine_languages(settings, backend)
+    return [
+        CapabilityModel(
+            id=model_id,
+            label=MODEL_DOWNLOAD_META.get(model_id, {}).get('label'),
+            backend=backend,
+            loaded=_synth_resident(synthesizer, model_id),
+            default=model_id == default,
+            languages=languages,
+        )
+        for model_id in loaded_model_ids(settings)
+    ]
 
 
 @router.get('/api/v1/capabilities', response_model=CapabilitiesResponse)
@@ -2322,6 +2517,18 @@ async def finetune_delete_checkpoint(request: Request, checkpoint_id: str) -> Ok
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f'{selected} is the selected model. Select another model before deleting it.',
+        )
+    # A loaded model is not deleted under its requests either (while another engine runs: the list it restores).
+    spec = engine_spec(settings.runtime_backend)
+    baseline = switcher.baseline if switcher is not None else None
+    if baseline and spec is not None and not spec.native_model_ids:
+        configured = [str(item.get('id')) for item in (baseline.get('loaded_models') or []) if isinstance(item, dict)]
+    else:
+        configured = loaded_model_ids(settings)
+    if entry is not None and entry.get('model_id') in configured:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{entry.get('model_id')} is a loaded model. Remove it from the loaded models before deleting it.",
         )
     if not _trainer(request).delete_checkpoint(checkpoint_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Checkpoint not found')

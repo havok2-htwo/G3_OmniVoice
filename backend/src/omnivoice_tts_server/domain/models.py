@@ -310,9 +310,30 @@ class VoiceCatalogResponse(BaseModel):
 
 class ModelInfo(BaseModel):
     model_id: str
+    # In memory right now (False while it loads, after an unload or a failed load).
     loaded: bool
+    # The default model (kept as 'active' for older clients; 'default' says the same).
     active: bool
     task_types: list[TaskType]
+    default: bool = False
+
+
+class LoadedModelState(BaseModel):
+    """One entry of loaded_models as it is in memory now."""
+
+    id: str
+    # unloaded | loading | ready | failed
+    state: str = 'unloaded'
+    loaded: bool = False
+    default: bool = False
+    device: str | None = None
+    torch_dtype: str | None = None
+    attention_backend: str | None = None
+    attention_backend_note: str | None = None
+    # CUDA memory the weights took when the model loaded (torch's own count; None off CUDA or unknown).
+    vram_mb: int | None = None
+    load_ms: int | None = None
+    error: str | None = None
 
 
 class StatRolling(BaseModel):
@@ -374,6 +395,11 @@ class TranscriptionResponse(BaseModel):
 class ServerSettingsResponse(BaseModel):
     model_directory: str
     default_model: str
+    # The models this server loads and serves, default first: [{'id', per-model overrides...}].
+    loaded_models: list[dict[str, Any]] = Field(default_factory=list)
+    # The keys a loaded_models entry may set for its own model (a missing key uses the global value).
+    model_override_fields: list[str] = Field(default_factory=list)
+    model_states: list[LoadedModelState] = Field(default_factory=list)
     default_voice: str
     whisper_base_url: str | None = None
     whisper_path: str
@@ -475,6 +501,9 @@ RuntimeBackendName = Literal[
 class ServerSettingsUpdateRequest(BaseModel):
     model_directory: str | None = None
     default_model: str | None = None
+    # The full list of models to serve ({'id', overrides...} or bare ids). Saving it loads added models, unloads removed
+    # ones and reloads the one whose overrides changed; the others keep serving.
+    loaded_models: list[dict[str, Any] | str] | None = None
     default_voice: str | None = None
     whisper_base_url: str | None = None
     whisper_path: str | None = None
@@ -645,9 +674,19 @@ class CapabilityOptions(BaseModel):
     reference_mode: bool = False
 
 
+class CapabilityModel(BaseModel):
+    id: str
+    label: str | None = None
+    backend: str | None = None
+    loaded: bool = False
+    default: bool = False
+    languages: list[str] | None = None
+
+
 class CapabilitiesResponse(BaseModel):
     engine: str
     engine_label: str
+    # The default model (what a request without a model gets); every served model is in `models`.
     model: str
     loaded: bool
     sample_rate: int
@@ -660,6 +699,8 @@ class CapabilitiesResponse(BaseModel):
     options: CapabilityOptions
     # CapabilityOptions field -> what a client should know about it on this engine.
     option_notes: dict[str, str] = Field(default_factory=dict)
+    # The models this server serves, default first (only these may be named in a request).
+    models: list[CapabilityModel] = Field(default_factory=list)
 
 
 class SettingsPresetItem(BaseModel):

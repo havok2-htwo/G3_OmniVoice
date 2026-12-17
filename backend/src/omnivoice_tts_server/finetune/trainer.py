@@ -231,9 +231,13 @@ class FinetuneTrainer:
         finally:
             run['completed_at'] = utcnow()
             run['subprocess_pid'] = None
-            # Best-effort: bring the base model back so TTS works after training.
+            # Best-effort: bring the loaded models back so TTS works after training.
             try:
-                await self.synthesizer.ensure_model(self.settings.active_model)
+                apply = getattr(self.synthesizer, 'apply_loaded_models', None)
+                if callable(apply):
+                    await apply()
+                else:
+                    await self.synthesizer.ensure_model(self.settings.active_model)
             except Exception:
                 pass
             await self._publish(run)

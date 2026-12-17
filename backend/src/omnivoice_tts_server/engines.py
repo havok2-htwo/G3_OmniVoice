@@ -17,6 +17,7 @@ A failed build rolls back to the old synthesizer object (it reloads lazily on th
 from __future__ import annotations
 
 import asyncio
+import copy
 import gc
 import importlib.util
 import logging
@@ -47,6 +48,8 @@ from .domain.models import (
     SpeechRequest,
 )
 from .domain.state import utcnow
+from .model_routing import checkpoint_key, default_model_id, loaded_model_ids
+from .model_routing import served_model as _served_model
 
 logger = logging.getLogger('omnivoice_tts_server.engines')
 
@@ -298,15 +301,13 @@ def audio8_model_dir(settings: Settings, engine_id: str) -> Path:
 
 
 def engine_loaded(settings: Settings, synthesizer: Any) -> bool:
-    """The active engine really holds the admin's selection in memory, read from the synthesizer itself
+    """The active engine really holds the admin's default model in memory, read from the synthesizer itself
     (store.models_loaded and resident_models list every alias)."""
     if settings.runtime_backend == 'omnivoice':
-        # One checkpoint at a time, and a client's explicit local/... replaces the selection until the next request.
-        loaded = getattr(synthesizer, '_loaded_model_id', None)
-        if loaded is None:
-            return False
-        selected = settings.active_model or ''
-        return loaded == selected or not (loaded.startswith('local/') or selected.startswith('local/'))
+        resident = getattr(synthesizer, 'model_resident', None)
+        if callable(resident):
+            return bool(resident(default_model_id(settings)))
+        return getattr(synthesizer, '_loaded_model_id', None) is not None
     resident = getattr(synthesizer, 'resident_models', None)
     return bool(resident()) if callable(resident) else False
 
@@ -411,12 +412,10 @@ def selectable_models(settings: Settings) -> list[str]:
 
 
 def served_model(settings: Settings, model: str | None) -> str | None:
-    """The id to load for a request. Every id but local/... names the checkpoint the admin selected: with a promoted
-    local/x active, a client's literal OmniVoice-Base runs on it and evicts nothing. An explicit local/... is loaded."""
-    selected = settings.active_model or ''
-    if selected.startswith('local/') and not (model or '').startswith('local/'):
-        return selected
-    return model
+    """The id the synthesizer runs a request on (model_routing.served_model): one of settings.loaded_models, or an
+    OmniVoice alias of the loaded OmniVoice checkpoint. With a promoted local/x as the only OmniVoice model, a client's
+    literal OmniVoice-Base runs on it. An id no loaded model serves is refused by the synthesizer, never loaded."""
+    return _served_model(settings, model)
 
 
 def engine_model(settings: Settings, backend: str, baseline: dict[str, Any] | None = None) -> str:
@@ -636,12 +635,44 @@ def fix_active_model(settings: Settings) -> bool:
     return True
 
 
+def fix_loaded_models(settings: Settings) -> bool:
+    """Make settings.loaded_models valid for the model list: catalog ids only, one entry per checkpoint, never empty (an
+    old file without the key becomes [active_model] with no overrides), and active_model one of them (else the first).
+    Returns True when it changed."""
+    from .config import clean_loaded_models
+
+    before = copy.deepcopy(settings.loaded_models)
+    entries = clean_loaded_models(settings.loaded_models)
+    kept: list[dict[str, Any]] = []
+    keys: set[str] = set()
+    for entry in entries:
+        if entry['id'] not in settings.supported_models:
+            logger.warning('loaded_models: %r is not a model of this server; dropped', entry['id'])
+            continue
+        key = checkpoint_key(entry['id'])
+        if key in keys:
+            logger.warning('loaded_models: %r is the same checkpoint as an earlier entry; dropped', entry['id'])
+            continue
+        keys.add(key)
+        kept.append(entry)
+    if not kept and settings.active_model:
+        kept = [{'id': settings.active_model}]
+    settings.loaded_models = kept
+    if kept and settings.active_model not in [entry['id'] for entry in kept]:
+        logger.warning('active_model %r is not in loaded_models; the default is now %r', settings.active_model, kept[0]['id'])
+        settings.active_model = kept[0]['id']
+    return settings.loaded_models != before
+
+
 def persist_overrides_for(backend: str, baseline: dict[str, Any]) -> dict[str, Any]:
     """Fields save_runtime_settings must write from the OmniVoice baseline while `backend` runs."""
     spec = engine_spec(backend)
     if spec is None or spec.native_model_ids:
         return {}
-    overrides = {'active_model': baseline.get('active_model', DEFAULT_ACTIVE_MODEL)}
+    overrides = {
+        'active_model': baseline.get('active_model', DEFAULT_ACTIVE_MODEL),
+        'loaded_models': copy.deepcopy(baseline.get('loaded_models') or []),
+    }
     if not spec.uses_voice_profiles:
         overrides['default_voice'] = baseline.get('default_voice')
     return overrides
@@ -651,7 +682,7 @@ def restored_fields_for(backend: str) -> tuple[str, ...]:
     """Fields to put back to the baseline when leaving `backend`. A profile-using engine shares the default
     voice with OmniVoice, so a default voice chosen there is kept."""
     spec = engine_spec(backend)
-    fields = ('supported_models', 'active_model', 'built_in_voices')
+    fields = ('supported_models', 'active_model', 'loaded_models', 'built_in_voices')
     if spec is not None and not spec.uses_voice_profiles:
         fields = (*fields, 'default_voice')
     return fields
@@ -866,6 +897,7 @@ class EngineSwitcher:
 
                     seed_supported_models(settings)
                     fix_active_model(settings)
+                    fix_loaded_models(settings)
                 store.active_model = settings.active_model
                 self.sync_voice_profiles(target, new_synth)
                 self._bind(new_synth)
@@ -916,6 +948,10 @@ class EngineSwitcher:
             self.status.message = 'Modell wird geladen.'
             await self._publish('engine.switch.preload')
             try:
+                # Every configured model, default first; one that fails does not keep the others out.
+                apply = getattr(synthesizer, 'apply_loaded_models', None)
+                if callable(apply):
+                    await apply()
                 await synthesizer.ensure_model(settings.active_model)
                 self.app_state.store.models_loaded.add(settings.active_model)
             except Exception as exc:  # noqa: BLE001

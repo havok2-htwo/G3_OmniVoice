@@ -22,11 +22,13 @@ from .engines import (
     apply_startup_engine_values,
     engine_spec,
     fix_active_model,
+    fix_loaded_models,
     uses_voice_profiles,
 )
 from .domain.state import InMemoryStore
 from .finetune import FinetuneService, FinetuneTrainer
 from .finetune.registry import seed_supported_models
+from .model_routing import ModelNotLoadedError
 from .presets import FIRST_START_PRESET, apply_first_start_preset
 from .runtime_v2 import build_synthesizer
 from .services_v2 import (
@@ -159,6 +161,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seed_supported_models(settings)
         # A saved active_model the list does not contain (e.g. another engine's alias) falls back to OmniVoice-Base.
         fix_active_model(settings)
+        # The models to load and serve: an old settings file without loaded_models serves [active_model] as before.
+        fix_loaded_models(settings)
         apply_startup_engine_values(settings)
         # The OmniVoice values of the fields another engine's build_synthesizer rewrites; restored on a switch.
         engine_baseline = snapshot_engine_fields(settings)
@@ -191,12 +195,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Users/sessions/api_keys are seeded + pruned by store.load_secrets() above
         # (default admin/admin on a fresh deploy, forced password change on first login).
         logger.info(
-            'startup runtime_backend=%s host=%s port=%s models_root=%s active_model=%s allow_downloads=%s default_voice=%s supported_models=%s',
+            'startup runtime_backend=%s host=%s port=%s models_root=%s active_model=%s loaded_models=%s allow_downloads=%s default_voice=%s supported_models=%s',
             settings.runtime_backend,
             settings.host,
             settings.port,
             settings.models_root_dir,
             settings.active_model,
+            ', '.join(entry['id'] for entry in settings.loaded_models),
             settings.allow_model_downloads,
             settings.default_voice,
             ', '.join(settings.supported_models),
@@ -230,15 +235,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         spawn_tracked_task(store, _job_reaper(), label='job-reaper')
 
-        # Pre-load the active model at startup so the first real request is never cold.
-        # Also primes torch.compile / Triton kernel cache via a warmup inference pass.
+        # Pre-load the configured models at startup (default first) so the first real request is never cold.
+        # Also primes torch.compile / Triton kernel cache via a warmup inference pass per model.
         if spec is not None and spec.preload and backend != 'mock' and settings.active_model:
-            try:
-                logger.info('startup pre-loading model=%s', settings.active_model)
-                await synthesizer.ensure_model(settings.active_model)
-                logger.info('startup model ready model=%s', settings.active_model)
-            except Exception as exc:
-                logger.warning('startup model pre-load failed (non-critical): %s', exc)
+            apply_loaded = getattr(synthesizer, 'apply_loaded_models', None)
+            if callable(apply_loaded):
+                logger.info('startup pre-loading models=%s', ', '.join(entry['id'] for entry in settings.loaded_models))
+                # A model that fails is logged and reported as not loaded; it never blocks the others.
+                await apply_loaded()
+            else:
+                try:
+                    logger.info('startup pre-loading model=%s', settings.active_model)
+                    await synthesizer.ensure_model(settings.active_model)
+                    logger.info('startup model ready model=%s', settings.active_model)
+                except Exception as exc:
+                    logger.warning('startup model pre-load failed (non-critical): %s', exc)
 
         try:
             yield
@@ -311,6 +322,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(api_router)
     configure_frontend(app, settings)
+
+    @app.exception_handler(ModelNotLoadedError)
+    async def model_not_loaded_handler(_: Request, exc: ModelNotLoadedError):
+        # A model the admin did not load: refused, never loaded on request.
+        return JSONResponse(status_code=404, content=exc.payload())
 
     @app.exception_handler(KeyError)
     async def key_error_handler(_: Request, exc: KeyError):

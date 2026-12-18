@@ -221,10 +221,11 @@ Response:
 ```json
 [
   {
-    "model_id": "k2-fsa/OmniVoice-AutoVoice",
+    "model_id": "k2-fsa/OmniVoice-Base",
     "loaded": true,
     "active": true,
-    "task_types": ["CustomVoice"]
+    "default": true,
+    "task_types": ["Base"]
   }
 ]
 ```

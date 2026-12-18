@@ -343,6 +343,8 @@ def test_v1_models_lists_exactly_the_loaded_checkpoints_default_first() -> None:
         assert {'loaded', 'active', 'created', 'name'} <= set(data[0])
         api = client.get('/api/v1/models').json()
         assert [entry['model_id'] for entry in api] == [OMNIVOICE_BASE_ALIAS, FT_A]
+        # OmniVoice offers only Base to the outside (owner, 17.12.2026); other task types are still served on request.
+        assert api[0]['task_types'] == ['Base']
         assert [entry['id'] for entry in client.get('/v1/audio/models').json()['models']] == [OMNIVOICE_BASE_ALIAS, FT_A]
         caps = client.get('/v1/capabilities').json()
         assert caps['model'] == OMNIVOICE_BASE_ALIAS
@@ -397,6 +399,8 @@ def test_genesis3_request_and_old_aliases_keep_working() -> None:
         cases = [
             ({'model': OMNIVOICE_BASE_ALIAS, 'voice': voice, 'task_type': 'Base'}, (OMNIVOICE_BASE_ALIAS, 'Base')),
             ({'model': OMNIVOICE_AUTO_ALIAS, 'voice': 'Auto Voice'}, (OMNIVOICE_AUTO_ALIAS, None)),
+            # Not listed any more, still served: an explicit task type the listing leaves out.
+            ({'model': OMNIVOICE_BASE_ALIAS, 'voice': 'Auto Voice', 'task_type': 'CustomVoice'}, (OMNIVOICE_BASE_ALIAS, 'CustomVoice')),
             # A generic or empty model reaches the runtime as None: the server's default model.
             ({'model': 'tts-1', 'voice': 'Auto Voice'}, (None, 'CustomVoice')),
             ({'model': '', 'voice': 'Auto Voice'}, (None, 'CustomVoice')),

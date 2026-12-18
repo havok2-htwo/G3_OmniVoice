@@ -95,8 +95,9 @@ GitHub safety:
 
 ## Models
 
-All public model aliases route to the same OmniVoice checkpoint. The alias or
-explicit `task_type` selects request behavior:
+All model aliases route to the same OmniVoice checkpoint. To the outside OmniVoice offers only `Base`: the model
+lists show `k2-fsa/OmniVoice-Base` with `task_types: ["Base"]`. The other aliases and task types are still accepted
+for older clients; the alias or explicit `task_type` selects request behavior:
 
 | Model | Task type | Use case |
 | --- | --- | --- |
@@ -548,7 +549,8 @@ Purpose:
 Purpose:
 
 - lists the loaded models, default first (used by the demo UI). `active` and `default` both mark the default;
-  `loaded` says whether it is resident now. The OmniVoice checkpoint lists the three task types it serves.
+  `loaded` says whether it is resident now. The OmniVoice checkpoint lists only `Base`; a request that names
+  `CustomVoice` or `VoiceDesign` (or their aliases) is still served as before.
 
 Response shape:
 
@@ -559,7 +561,7 @@ Response shape:
     "loaded": true,
     "active": true,
     "default": true,
-    "task_types": ["Base", "CustomVoice", "VoiceDesign"]
+    "task_types": ["Base"]
   }
 ]
 ```

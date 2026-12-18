@@ -308,10 +308,10 @@ def _supported_task_types(model_id: str) -> list[TaskType]:
 
 
 def _listed_task_types(model_id: str) -> list[TaskType]:
-    """The task types a listed model serves: the OmniVoice checkpoint all three (the request's task_type picks one),
-    every other model its own."""
+    """The task types a listed model offers: the OmniVoice checkpoint only Base (owner, 17.12.2026), every other model
+    its own. A request naming CustomVoice or VoiceDesign is still served as before; only the listing leaves them out."""
     if checkpoint_key(model_id) == OMNIVOICE_MODEL_ID:
-        return [TaskType.base, TaskType.custom_voice, TaskType.voice_design]
+        return [TaskType.base]
     return _supported_task_types(model_id)
 
 

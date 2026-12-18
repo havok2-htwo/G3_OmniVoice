@@ -4,6 +4,13 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - OmniVoice lists only Base (`task_types`)
+
+- `GET /api/v1/models` (and the admin snapshot's model list) report `task_types: ["Base"]` for the OmniVoice
+  checkpoint instead of all three task types, so clients no longer offer CustomVoice and VoiceDesign as a mode.
+  A request that names `CustomVoice` or `VoiceDesign` (or the AutoVoice/VoiceDesign aliases) is still served exactly
+  as before; only the listing changed.
+
 ### Added - Ogg/Opus speech streams (`stream: true` + `response_format: "opus"`)
 
 - `POST /v1/audio/speech` sends `audio/ogg; codecs=opus` while the audio is produced: OpusHead and OpusTags with the

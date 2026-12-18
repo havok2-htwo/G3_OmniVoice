@@ -7,7 +7,8 @@ All notable changes to G3_OmniVoice are recorded here.
 ### Changed - OmniVoice lists only Base (`task_types`)
 
 - `GET /api/v1/models` (and the admin snapshot's model list) report `task_types: ["Base"]` for the OmniVoice
-  checkpoint instead of all three task types, so clients no longer offer CustomVoice and VoiceDesign as a mode.
+  checkpoint instead of all three task types. No client reads this list: Genesis3 removes its own mode choice in
+  its own change (Genesis3 Bug 1579), so deploying this server alone does not remove the choice there.
   A request that names `CustomVoice` or `VoiceDesign` (or the AutoVoice/VoiceDesign aliases) is still served exactly
   as before; only the listing changed.
 

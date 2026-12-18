@@ -314,3 +314,42 @@ def test_encoder_that_cannot_start_ends_the_stream_and_cancels_the_job(monkeypat
         time.sleep(0.02)
     assert len(jobs) == 2
     assert all(job.status.value in {'cancelled', 'completed', 'failed'} for job in jobs)
+
+
+@needs_libopus
+def test_encoder_started_for_a_cancelled_open_is_stopped(monkeypatch, encoder_kind: str) -> None:
+    """The client leaves while the encoder still starts (its thread finishes the start-up anyway): that encoder must
+    not stay behind (an ffmpeg would wait on its stdin forever)."""
+    started: list = []
+    encoder_type = _encoder_type(encoder_kind)
+    original_start = encoder_type.start
+
+    def slow_start(self) -> None:
+        time.sleep(0.3)
+        original_start(self)
+        started.append(self)
+
+    monkeypatch.setattr(encoder_type, 'start', slow_start)
+
+    async def run() -> None:
+        session = opus_stream.OpusStreamSession(sample_rate=24000, bitrate_kbps=64)
+        task = asyncio.get_running_loop().create_task(session.open())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        session.close()
+        deadline = time.monotonic() + 5
+        while not started and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        while started and started[0].running and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+
+    try:
+        asyncio.run(run())
+        assert started, 'the start-up thread ran to its end'
+        assert not started[0].running
+    finally:
+        for encoder in started:
+            encoder.discard()
+

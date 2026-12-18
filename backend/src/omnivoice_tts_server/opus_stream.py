@@ -489,6 +489,11 @@ class AvOpusStreamEncoder:
         self._end(False)
 
 
+def _discard_started_encoder(starting: asyncio.Future) -> None:
+    if not starting.cancelled() and starting.exception() is None:
+        starting.result().discard()
+
+
 class OpusStreamSession:
     """One stream's encoder plus the queue its output lands in, for the HTTP handlers.
 
@@ -521,7 +526,14 @@ class OpusStreamSession:
         return encoder
 
     async def _start_encoder(self, sample_rate: int) -> None:
-        encoder = await asyncio.to_thread(self._new_encoder, sample_rate, asyncio.get_running_loop())
+        starting = asyncio.ensure_future(asyncio.to_thread(self._new_encoder, sample_rate, asyncio.get_running_loop()))
+        try:
+            encoder = await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            # The client left during the start-up (the response task is cancelled): the thread still finishes it,
+            # and nobody would keep that encoder (an ffmpeg would wait on its stdin forever). Stop it once it exists.
+            starting.add_done_callback(_discard_started_encoder)
+            raise
         if self._closed:
             encoder.discard()
             return

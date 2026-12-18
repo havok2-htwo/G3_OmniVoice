@@ -353,3 +353,29 @@ def test_encoder_started_for_a_cancelled_open_is_stopped(monkeypatch, encoder_ki
         for encoder in started:
             encoder.discard()
 
+
+@needs_libopus
+@pytest.mark.parametrize('rate', [24000, 44100])
+@pytest.mark.parametrize('samples', [0, 7, 21, 100])
+def test_tiny_stream_has_one_header_pair_and_one_end_page(rate: int, samples: int, encoder_kind: str) -> None:
+    """A job with (almost) no audio: one OpusHead (the only BOS page), one OpusTags, exactly one EOS page at the end."""
+    if encoder_kind != 'av':
+        pytest.skip('the ffmpeg muxer writes its own pages')
+
+    async def run() -> list[bytes]:
+        loop = asyncio.get_running_loop()
+        pages: list[bytes] = []
+        ended: list[bool] = []
+        encoder = AvOpusStreamEncoder(sample_rate=rate, loop=loop, on_pages=pages.extend, on_end=ended.append)
+        encoder.start()
+        if samples:
+            await encoder.write(b'\x10\x00' * samples)
+        await encoder.finish()
+        assert ended == [True]
+        return pages
+
+    pages = asyncio.run(run())
+    assert sum(1 for page in pages if page[5] & 0x02) == 1 and pages[0][5] & 0x02
+    assert sum(1 for page in pages if page[28:36] == b'OpusHead') == 1
+    assert sum(1 for page in pages if page[5] & 0x04) == 1 and pages[-1][5] & 0x04
+    assert [struct.unpack('<I', page[18:22])[0] for page in pages] == list(range(len(pages)))

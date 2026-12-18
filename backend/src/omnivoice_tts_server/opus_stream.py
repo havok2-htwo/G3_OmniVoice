@@ -437,7 +437,9 @@ class AvOpusStreamEncoder:
         return packets
 
     def _pages(self, packets: list[bytes], *, last: bool = False) -> list[bytes]:
-        pages = self._header_pages()
+        # The headers go out with the first packet: a write that gave none (a piece shorter than a frame, or the
+        # resampler still holding it) sends nothing yet, so finish() can still end a stream without audio.
+        pages = self._header_pages() if packets else []
         frame_48k = OPUS_GRANULE_RATE * OPUS_FRAME_MS // 1000
         end = None
         if last:
@@ -471,10 +473,16 @@ class AvOpusStreamEncoder:
             packets = self._encode(self._at_codec_rate(b'', flush=True), flush=True)
             if packets:
                 self._emit(self._pages(packets, last=True))
-            else:
+            elif not self._headers_sent:
                 # No audio at all: the stream is only its headers, and the second one ends it.
+                self._headers_sent = True
                 head = self._writer.page(self._head, granule=0, bos=True)
                 self._emit([head, self._writer.page(opus_tags(), granule=0, eos=True)])
+            else:
+                # Audio pages went out but the drain gave no last packet: no page can carry the end flag.
+                LOGGER.warning('Opus stream: libopus gave no last packet; stream ends without its end page')
+                self._end(False)
+                return
         except Exception:
             LOGGER.warning('Opus stream: libopus flush failed', exc_info=True)
             self._end(False)

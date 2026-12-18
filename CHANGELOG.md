@@ -4,6 +4,21 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - Ogg/Opus speech streams (`stream: true` + `response_format: "opus"`)
+
+- `POST /v1/audio/speech` sends `audio/ogg; codecs=opus` while the audio is produced: OpusHead and OpusTags with the
+  first audio, then one 20 ms packet per Ogg page; `opus_bitrate` 64 (default), 96 or 128 kbit/s, as for downloads.
+  A clean end carries the end-of-stream page, a failed or cancelled job ends without it. Any other format (`wav`
+  included, which Genesis3 sends) still streams PCM; nothing changes for existing clients.
+- `POST /api/v1/synthesize/stream` with `response_format: "opus"`: the audio in `ogg` events (whole pages, base64),
+  `chunk` events without `pcm16_b64`, `done` after the last page.
+- `GET /v1/models` and the capabilities list `stream_formats` (`opus` only when it can be encoded) and
+  `opus_bitrates`; an opus stream request without an encoder gets `400`, so the client falls back to PCM.
+- Encoder: PyAV (`av`, new dependency) runs libopus in process, about 0.1 ms per frame, nothing held back but the
+  unfinished 20 ms frame. Without `av` an ffmpeg child process encodes (killed when the client leaves), which holds
+  about 40 ms of audio back. Measured locally with a stand-in engine (250 ms per sentence, 15 runs each): first audio
+  byte +9 ms median over PCM with PyAV, +18 ms with ffmpeg.
+
 ### Added - `GET /v1/load` (shared G3 load meter, schema 1)
 
 - `backend/src/omnivoice_tts_server/g3_load.py`, identical in all four G3 services: busy share and requests per second

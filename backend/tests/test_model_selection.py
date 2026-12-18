@@ -1053,7 +1053,7 @@ def test_a_download_without_engine_still_needs_a_known_model() -> None:
 
 CAPABILITY_KEYS = {
     'engine', 'engine_label', 'model', 'loaded', 'sample_rate', 'voice_cloning', 'voice_profiles', 'streaming',
-    'languages', 'response_formats', 'options', 'option_notes', 'models',
+    'languages', 'response_formats', 'stream_formats', 'opus_bitrates', 'options', 'option_notes', 'models',
 }
 OPTION_KEYS = {
     'speed', 'seed', 'language', 'instructions', 'emotion', 'speaking_rate', 'pitch', 'volume', 'reference_mode',

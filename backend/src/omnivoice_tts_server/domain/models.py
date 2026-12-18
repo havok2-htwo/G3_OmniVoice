@@ -700,6 +700,10 @@ class CapabilitiesResponse(BaseModel):
     streaming: Literal['native', 'sentence']
     languages: list[str]
     response_formats: list[str]
+    # What a stream:true request may name as response_format ('opus' only with libopus; other formats stream as pcm)
+    # and the kbit/s an opus stream or export may pick with opus_bitrate (64 when none).
+    stream_formats: list[str] = Field(default_factory=lambda: ['pcm'])
+    opus_bitrates: list[int] = Field(default_factory=list)
     options: CapabilityOptions
     # CapabilityOptions field -> what a client should know about it on this engine.
     option_notes: dict[str, str] = Field(default_factory=dict)

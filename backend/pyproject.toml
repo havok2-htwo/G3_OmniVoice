@@ -19,6 +19,9 @@ dependencies = [
   "soundfile>=0.12",
   "huggingface-hub>=0.30",
   "imageio-ffmpeg>=0.5,<1.0",
+  # PyAV: libopus in process for the Ogg/Opus speech stream (opus_stream.py); without it the stream falls back to an
+  # ffmpeg child process, which holds about 40 ms of audio back.
+  "av>=14",
   "kernels>=0.14.1,<0.15",
   "tomlkit>=0.13.3,<0.15",
   "regex>=2024.11.6",

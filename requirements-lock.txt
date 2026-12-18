@@ -50,6 +50,8 @@ annotated-doc==0.0.4
 annotated-types==0.7.0
 anyio==4.13.0
 audioread==3.1.0
+# av: libopus in process for the Ogg/Opus speech stream (opus_stream.py); without it ffmpeg does the job, slower.
+av==19.1.0
 braceexpand==0.1.7
 brotli==1.2.0
 certifi==2026.5.20

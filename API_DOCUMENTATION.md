@@ -257,7 +257,9 @@ Notes:
   (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.
   `opus_bitrate` picks its rate in kbit/s: `64` (default), `96` or `128`; other values give `422`.
   Unknown formats still return WAV.
-- Streaming still uses PCM chunks for low-latency playback; completed stream jobs can be downloaded as MP3 or Opus.
+- Streams (`stream: true`) send raw PCM unless `response_format` is `opus`: then the audio comes as Ogg/Opus,
+  encoded while it is produced (see "Ogg/Opus stream" under `POST /v1/audio/speech`). Every other format, `wav`
+  included, streams PCM as before. Completed stream jobs can be downloaded as MP3 or Opus.
 - `metadata` overrides runtime generation settings for one request.
   Besides the settings keys, three omnivoice >= 0.2 options are accepted here and only
   forwarded when set: `pad_duration` and `fade_duration` (seconds of silence padding and
@@ -584,9 +586,15 @@ Response shape:
       "default": true,
       "loaded": true
     }
-  ]
+  ],
+  "stream_formats": ["pcm", "opus"],
+  "opus_bitrates": [64, 96, 128]
 }
 ```
+
+- `stream_formats`: what a `stream: true` request may name as `response_format`. `opus` is only listed when the
+  server can encode it (PyAV with libopus, or an ffmpeg with `libopus`); without it an opus stream request gets `400`.
+- `opus_bitrates`: the `opus_bitrate` choices in kbit/s (default 64), for streams and Opus downloads alike.
 
 ### `GET /api/v1/capabilities`, `GET /v1/capabilities`
 
@@ -608,6 +616,8 @@ Response shape:
   "streaming": "native",
   "languages": ["Auto", "Deutsch", "English", "Français", "Español", "中文", "日本語", "한국어"],
   "response_formats": ["wav", "mp3", "opus", "pcm"],
+  "stream_formats": ["pcm", "opus"],
+  "opus_bitrates": [64, 96, 128],
   "options": {
     "speed": false, "seed": true, "language": true, "instructions": true, "emotion": true,
     "speaking_rate": true, "pitch": true, "volume": true, "reference_mode": true
@@ -630,6 +640,7 @@ Response shape:
 | `streaming` | `native` sends audio as the engine produces it, `sentence` renders a whole sentence and then slices it |
 | `languages` | labels the engine has a language for; Phonon lists its one `phonon_lang` |
 | `response_formats` | `pcm` is the stream format, a non-streaming `pcm` request gets WAV; `mp3` is left out without ffmpeg, `opus` without an ffmpeg that has the `libopus` encoder |
+| `stream_formats`, `opus_bitrates` | as in `GET /v1/models`: the stream formats (`opus` only when the server can encode it) and the `opus_bitrate` choices |
 | `options` | request fields the engine reads; the others are accepted and ignored |
 
 | Option | `omnivoice` | `ming` | `phonon` | `audio8_*` |
@@ -804,6 +815,21 @@ With `text_optimization` on, `start` also has
 { "type": "error", "message": "..." }
 ```
 
+With `"response_format": "opus"` (and optional `opus_bitrate`) the audio travels as Ogg/Opus instead of PCM
+(`400` when the server cannot encode Opus, see `stream_formats`):
+
+- `start` also has `"response_format": "opus"` and `"opus_bitrate": 64`.
+- `chunk` events keep their progress fields but carry no `pcm16_b64`.
+- the audio comes in `ogg` events, each holding whole Ogg pages of one logical stream, in order; joined they are the
+  same Ogg/Opus stream `/v1/audio/speech` sends (first event: the OpusHead and OpusTags pages with the first audio):
+
+```json
+{ "type": "ogg", "job_id": "job_...", "pages": 7, "ogg_opus_b64": "T2dnUwAC..." }
+```
+
+- `done` comes after the last `ogg` event (the one with the end-of-stream page); a failed or cancelled job ends with
+  `error` instead, and its Ogg stream has no end-of-stream page.
+
 ### `POST /v1/audio/speech`
 
 Purpose:
@@ -819,10 +845,23 @@ Behavior:
 - `stream=false` with `response_format="wav"`: returns `audio/wav`
 - `stream=false` with `response_format="mp3"`: returns `audio/mpeg`
 - `stream=false` with `response_format="opus"`: returns `audio/ogg` (Ogg/Opus, 64 kbit/s by default)
-- `stream=true`: returns raw `audio/pcm` chunks
+- `stream=true`: returns raw `audio/pcm` chunks; with `response_format="opus"` an Ogg/Opus stream (below)
 - streaming PCM is mono, signed 16-bit little-endian. It is 24 kHz on OmniVoice, Ming and Phonon (Ming resamples its
   44.1 kHz output per stream), but 44.1 kHz on the Audio8 engines by default: the stream has no header, so read
   `sample_rate` from `GET /api/v1/capabilities`, or set `audio8_output_sample_rate=24000`
+
+Ogg/Opus stream (`stream=true`, `response_format="opus"`, `opus_bitrate` 64 | 96 | 128, default 64):
+
+- `Content-Type: audio/ogg; codecs=opus`, headers `X-Opus-Bitrate` (the kbit/s used), `Cache-Control: no-cache`,
+  `X-Accel-Buffering: no`. `400` when the server cannot encode Opus (`stream_formats` in `GET /v1/models` then lacks
+  `opus`); the client should ask for `pcm` then.
+- one Ogg logical stream (RFC 7845): page 1 OpusHead (mono, pre-skip, input rate = the engine rate when libopus takes
+  it, else 48000), page 2 OpusTags, then one 20 ms Opus packet per page, each sent as soon as it is encoded. The
+  headers go out with the first audio.
+- a clean end is the page with the end-of-stream flag (its granule trims the padding); a failed or cancelled job ends
+  the body without that page. A client that disconnects cancels the job.
+- encoded in process by PyAV (libopus) when installed; otherwise by an ffmpeg child process, which holds about 40 ms
+  of audio back until more audio or the end arrives.
 
 OpenAI-client tolerance:
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
+import logging
 import os
 import shutil
 import threading
@@ -25,6 +27,13 @@ from ..audio_export import (
     opus_export_available,
     wav_to_mp3,
     wav_to_opus,
+)
+from ..opus_stream import (
+    OGG_OPUS_CONTENT_TYPE,
+    OpusStreamSession,
+    opus_stream_available,
+    stream_formats,
+    wants_opus_stream,
 )
 from ..config import AUDIO8_SETTINGS_FIELDS, MODEL_OVERRIDE_FIELDS, clean_loaded_models, save_runtime_settings
 from ..engines import (
@@ -2001,7 +2010,13 @@ async def list_models(request: Request, _: str | None = Depends(authorize_api_ke
 
 @router.get('/v1/models')
 async def list_openai_models(request: Request, _: str | None = Depends(authorize_api_key)) -> dict[str, Any]:
-    return {'object': 'list', 'data': _openai_model_entries(request)}
+    # stream_formats: what a stream:true request may name as response_format; opus_bitrates: its kbit/s choices.
+    return {
+        'object': 'list',
+        'data': _openai_model_entries(request),
+        'stream_formats': await asyncio.to_thread(stream_formats),
+        'opus_bitrates': list(OPUS_BITRATES_KBPS),
+    }
 
 
 @router.get('/v1/audio/models')
@@ -2062,6 +2077,8 @@ def _capabilities(request: Request) -> CapabilitiesResponse:
             *(['opus'] if opus_export_available() else []),
             'pcm',
         ],
+        stream_formats=stream_formats(),
+        opus_bitrates=list(OPUS_BITRATES_KBPS),
         options=CapabilityOptions(**options),
         option_notes=dict(spec.option_notes),
         models=_capability_models(request, backend, model, pending),
@@ -2211,9 +2228,187 @@ def _cancel_abandoned_stream(queue: QueueService, job: Any) -> None:
     task.add_done_callback(_ABANDONED_STREAM_CANCELS.discard)
 
 
+async def _open_opus_session(request: Request, payload: SpeechRequest) -> OpusStreamSession | None:
+    """An encoder for a stream that asked for response_format "opus", else None (PCM as before). 400 without libopus,
+    so the client can fall back to PCM."""
+    if not wants_opus_stream(payload.response_format):
+        return None
+    if not await asyncio.to_thread(opus_stream_available):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail='Opus streaming is not available on this server (no libopus: neither PyAV nor an ffmpeg with '
+            'libopus); request response_format "pcm".',
+        )
+    settings = request.app.state.settings
+    switcher = _engine_switcher(request)
+    sample_rate = _output_sample_rate(
+        settings, getattr(request.app.state, 'synthesizer', None), switcher.pending_backend if switcher else None
+    )
+    return OpusStreamSession(sample_rate=sample_rate, bitrate_kbps=payload.opus_bitrate)
+
+
+async def _submit_stream_job(queue: QueueService, payload: SpeechRequest, **kwargs: Any) -> Any:
+    return await _submit_or_429(queue, payload.model_copy(update={'stream': True, 'response_format': 'pcm'}), **kwargs)
+
+
+async def _open_encoder_or_log(session: OpusStreamSession) -> bool:
+    try:
+        await session.open()
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning('Opus stream: the encoder did not start', exc_info=True)
+        return False
+
+
+def _stop_stream_feeder(task: asyncio.Task) -> None:
+    if not task.done():
+        task.cancel()
+    elif not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).warning('Opus stream feeder failed: %r', task.exception())
+
+
+async def _ogg_opus_body(request: Request, queue: QueueService, job: Any, session: OpusStreamSession) -> Any:
+    """/v1/audio/speech with stream and opus: the job's PCM chunks through the encoder, whole Ogg pages out. A
+    clean end carries the end-of-stream page; a failed or cancelled job ends the body without it."""
+
+    async def feed() -> None:
+        try:
+            while True:
+                chunk = await job.stream_chunks.get()
+                if chunk is None:
+                    if job.status == JobStatus.completed:
+                        await session.finish()
+                    else:
+                        session.abort()
+                    return
+                await session.write(chunk, job.sample_rate)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            session.abort()
+            raise
+
+    feeder: asyncio.Task | None = None
+    try:
+        # The encoder starts with the body: never one without a body that ends it.
+        if not await _open_encoder_or_log(session):
+            return
+        feeder = asyncio.get_running_loop().create_task(feed())
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                kind, value = await asyncio.wait_for(session.output.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            if kind == 'end':
+                break
+            yield b''.join(value)
+    finally:
+        if feeder is not None:
+            _stop_stream_feeder(feeder)
+        session.close()
+        job.detach_stream()
+        # Client gone or encoder broken while the job still runs: stop rendering audio nobody gets.
+        _cancel_abandoned_stream(queue, job)
+
+
+async def _ndjson_opus_events(request: Request, queue: QueueService, job: Any, session: OpusStreamSession) -> Any:
+    """/api/v1/synthesize/stream with opus: the same events, but the audio travels in 'ogg' events (whole Ogg pages,
+    base64) and 'chunk' events lose pcm16_b64 (progress only). 'done' follows the last page."""
+
+    async def feed() -> None:
+        try:
+            while True:
+                event = await job.stream_events.get()
+                if event is None:
+                    if session.terminal_event is None:
+                        session.terminal_event = {'type': 'error', 'message': 'Stream ended without a result'}
+                        session.abort()
+                    return
+                kind = event.get('type')
+                if kind == 'chunk':
+                    pcm = base64.b64decode(event.pop('pcm16_b64', '') or '')
+                    await session.write(pcm, event.get('sample_rate'))
+                    session.output.put_nowait(('event', event))
+                elif kind == 'start':
+                    session.output.put_nowait(
+                        ('event', {**event, 'response_format': 'opus', 'opus_bitrate': session.bitrate_kbps})
+                    )
+                elif kind == 'done':
+                    session.terminal_event = event
+                    if (event.get('result') or {}).get('status') == JobStatus.completed.value:
+                        await session.finish()
+                    else:
+                        session.abort()
+                elif kind == 'error':
+                    session.terminal_event = event
+                    session.abort()
+                else:
+                    session.output.put_nowait(('event', event))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            session.terminal_event = session.terminal_event or {'type': 'error', 'message': f'Opus stream failed: {exc}'}
+            session.abort()
+            raise
+
+    feeder: asyncio.Task | None = None
+    ended = False
+    try:
+        if not await _open_encoder_or_log(session):
+            yield json.dumps({'type': 'error', 'message': 'Opus encoder failed to start'}) + '\n'
+            return
+        feeder = asyncio.get_running_loop().create_task(feed())
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                kind, value = await asyncio.wait_for(session.output.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            if kind == 'pages':
+                yield json.dumps(
+                    {
+                        'type': 'ogg',
+                        'job_id': job.job_id,
+                        'pages': len(value),
+                        'ogg_opus_b64': base64.b64encode(b''.join(value)).decode('ascii'),
+                    }
+                ) + '\n'
+            elif kind == 'event':
+                yield json.dumps(value) + '\n'
+            else:
+                terminal = session.terminal_event
+                if value is not True and (terminal is None or terminal.get('type') == 'done'):
+                    # The encoder broke: the audio is incomplete, so no 'done'.
+                    terminal = {'type': 'error', 'message': 'Opus encoder stopped before the end of the audio'}
+                if terminal is not None:
+                    yield json.dumps(terminal) + '\n'
+                ended = True
+                break
+    finally:
+        if feeder is not None:
+            _stop_stream_feeder(feeder)
+        session.close()
+        job.detach_stream()
+        if not ended or job.status not in {JobStatus.completed, JobStatus.failed, JobStatus.cancelled}:
+            _cancel_abandoned_stream(queue, job)
+
+
 @router.post('/api/v1/synthesize/stream')
 async def synthesize_stream(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> StreamingResponse:
     queue: QueueService = request.app.state.queue_service
+    session = await _open_opus_session(request, payload)
+    if session is not None:
+        job = await _submit_stream_job(
+            queue, payload, owner_scope='public', api_key_id=api_key_id, stream_consumer=STREAM_EVENTS
+        )
+        return StreamingResponse(
+            _ndjson_opus_events(request, queue, job, session),
+            media_type='application/x-ndjson',
+            headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+        )
     job = await _submit_or_429(
         queue,
         payload.model_copy(update={'stream': True, 'response_format': 'pcm'}),
@@ -2252,6 +2447,21 @@ async def speech(request: Request, payload: SpeechRequest, api_key_id: str | Non
     queue: QueueService = request.app.state.queue_service
     payload = _coerce_openai_speech_request(request, payload)
     if payload.stream:
+        session = await _open_opus_session(request, payload)
+        if session is not None:
+            job = await _submit_stream_job(
+                queue, payload, owner_scope='public', api_key_id=api_key_id, stream_consumer=STREAM_CHUNKS
+            )
+            return StreamingResponse(
+                _ogg_opus_body(request, queue, job, session),
+                media_type=OGG_OPUS_CONTENT_TYPE,
+                headers={
+                    **_text_optimization_headers(job),
+                    'Cache-Control': 'no-cache',
+                    'X-Accel-Buffering': 'no',
+                    'X-Opus-Bitrate': str(session.bitrate_kbps),
+                },
+            )
         job = await _submit_or_429(
             queue,
             payload.model_copy(update={'stream': True, 'response_format': 'pcm'}),

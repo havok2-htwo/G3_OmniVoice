@@ -1687,11 +1687,12 @@ class QueueService:
         if request.voice:
             # A built-in voice has nothing to clone: render it as AutoVoice on the shared
             # checkpoint. Pinning task_type (not model) keeps the active alias unchanged.
+            # 18.12.2026: also for an explicit Base model or task_type Base. The server offers only
+            # OmniVoice-Base outside (owner, 17.12.), so a client reaches "Auto Voice" through Base;
+            # before, AutoVoice was its own listed model and Base + built-in voice was refused.
             built_in = {name.casefold() for name in self.settings.built_in_voices}
             if (
-                request.task_type is None
-                and not request.model
-                and request.voice.casefold() in built_in
+                request.voice.casefold() in built_in
                 and self._voice_profile_for_request(request) is None
             ):
                 request.task_type = TaskType.custom_voice

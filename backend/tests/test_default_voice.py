@@ -78,10 +78,29 @@ def test_built_in_voice_under_base_renders_as_auto_voice(tmp_path) -> None:
     assert store.active_model == 'k2-fsa/OmniVoice-Base'
 
 
-def test_built_in_voice_with_explicit_base_model_is_still_rejected(tmp_path) -> None:
+def test_built_in_voice_with_explicit_base_model_renders_as_auto_voice(tmp_path) -> None:
+    # 18.12.2026: only Base is offered outside, so Base + "Auto Voice" must work (it was refused while AutoVoice
+    # was its own listed model). The model stays as sent; the task is AutoVoice.
+    queue, _ = make_queue(tmp_path, sonja_profile())
+    for task_type in (None, TaskType.base):
+        job = asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', voice='Auto Voice',
+                                                     model='k2-fsa/OmniVoice-Base', task_type=task_type)))
+        assert job.request.task_type == TaskType.custom_voice
+        assert job.request.model == 'k2-fsa/OmniVoice-Base'
+
+
+def test_saved_voice_with_base_still_clones(tmp_path) -> None:
+    queue, _ = make_queue(tmp_path, sonja_profile())
+    job = asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', voice=sonja_profile().voice_id,
+                                                 model='k2-fsa/OmniVoice-Base', task_type=TaskType.base)))
+    assert job.request.task_type == TaskType.base
+
+
+def test_unknown_voice_with_base_is_still_rejected(tmp_path) -> None:
     queue, _ = make_queue(tmp_path, sonja_profile())
     with pytest.raises(RuntimeError, match='Base voice cloning requires'):
-        asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', voice='Auto Voice', model='k2-fsa/OmniVoice-Base')))
+        asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', voice='Niemand', model='k2-fsa/OmniVoice-Base',
+                                               task_type=TaskType.base)))
 
 
 def test_default_voice_matches_profile_name_ignoring_case(tmp_path) -> None:

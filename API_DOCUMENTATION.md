@@ -454,16 +454,18 @@ the text is sent raw, tables and code included, whatever `table_speech` says.
 | --- | --- |
 | omitted / `null` / `""` / `"default"` | admin default `table_speech_default` (default `off`) for public requests; always `off` for benchmark, WER and finetune jobs |
 | `"off"` | as before: the Markdown rules read each table row as a list (`Anna, sieben.`), a closed code fence is skipped |
-| `"announce"` | each table and code block is replaced by a short announcement in the text's language |
+| `"announce"` | each table and code block is replaced by a short announcement in the text's language (English when the text is bound to no language; the prose around it stays unchanged then) |
 | `"narrate"` | a table of 1 to 8 rows and 1 to 4 columns is narrated by the configured vLLM (`vllm_base_url`, `vllm_model`); larger and empty tables, code blocks and every narration that fails a check are announced |
 
 Any other value is rejected with `422` (also as `metadata.table_speech`). Precedence as for
 `text_optimization`: the field, then `metadata.table_speech`, then the admin default.
 
-Blocks are found in the raw request text, line by line: a table needs its separator row
-(`|---|---|`) directly under the header (`| A | B |`, or `A | B` without edge pipes when
-the separator has as many cells); its rows run until the first other line, a blank line
-included. A code block opens with a line starting with ```` ``` ```` or `~~~` and ends at
+Blocks are found in the raw request text, line by line (CRLF, CR, U+2028 and U+2029 each
+count as one line break): a table needs its separator row (`|---|---|`) directly under the
+header (`| A | B |`, or `A | B` without edge pipes when the separator has as many cells and
+no sentence ends inside the header line, judged as Genesis3's sentence chunker judges it:
+`Dr. Meier | Wert` and `1. Name | Punkte` head a table, `Preis in Euro. Menge | Datum`
+stays prose); its rows run until the first other line, a blank line included. A code block opens with a line starting with ```` ``` ```` or `~~~` and ends at
 the next such line (an unclosed one runs to the end). A lone `| ... |` line without a
 separator stays prose. The prose around the blocks is optimized exactly as with `off`; a
 text without blocks gives the same result as `off`.
@@ -508,20 +510,33 @@ is spoken as `Name, Preis, Menge.` / `Äpfel, zwei Euro und fünfzig Cent, drei 
 
 `narrate` sends each qualifying table (header and rows as `Table columns: ...` /
 `Row 1: Name = Anna; Punkte = 7`) to `{vllm_base_url}/v1/chat/completions` with the
-Genesis3 verbalize prompts (temperature 0.3, thinking off), all tables of a request at
-once, at most 20 seconds each. The narration is only spoken when it was not cut at the
+Genesis3 verbalize prompts (temperature 0.3, thinking off), at most 20 seconds each. The
+base URL is read as the admin vLLM page reads it (`127.0.0.1:8000/v1` means
+`http://127.0.0.1:8000`). Load bounds: one request narrates at most four tables (further
+ones are announced with reason `narration_limit`), its calls share one connection and one
+`/v1/models` lookup, and at most four narration calls run at once on the server; waiting
+for a free slot counts toward the 20 seconds. A narrate request is rejected with the usual
+queue-full error before any model call when the queue is full. The narration is only spoken when it was not cut at the
 token limit, every number in it is literally a cell value (an invented total or average
-fails), it is not empty after the deterministic rules, and no long sentence repeats;
+fails), it is not empty after the deterministic rules, and no long sentence repeats
+(sentences split as Genesis3's sentence chunker splits them);
 otherwise, and on any error or timeout, the table is announced. The model call happens
 before the job is queued, so `narrate` delays the first audio of texts with tables. With
 `vllm_base_url: "mock"` (or the mock engine) no call is made and tables are announced.
+A narration keeps the table's own language: with no bound language (`Auto` text in
+another language, `fr`, ...) it gets no language rules, so a French narration keeps its
+digits instead of getting English number words; the announcements of such a text are
+English.
 
 The result reports the resolved mode and one entry per block, in
 `text_optimization.table_speech` and `text_optimization.blocks`
 (`{kind: "table"|"code", action: "announce"|"narrate", reason, rows, cols, lines}`; `reason`
 says why a block was announced: `code_block`, `unparseable_table`, `empty_table`,
-`announce_mode`, `size_threshold`, `cut_at_token_limit`, `numeric_anchor_violation`,
-`empty_narration`, `integrity_duplicated_sentence` or `error_<code>` such as `error_timeout`).
+`announce_mode`, `size_threshold`, `narration_limit`, `cut_at_token_limit`,
+`numeric_anchor_violation`, `empty_narration`, `integrity_duplicated_sentence` or
+`error_<code>` such as `error_timeout`). Every block carries all six keys (`rows`/`cols`
+are `null` for code, `lines` for a table); `blocks` is `null` when `table_speech` is `off`,
+in the job object, the stream `start` event and the synthesize response alike.
 `applied_rules` gains `table_announcement`, `code_block_announcement` or
 `table_narration`, and `X-Text-Optimization` ends with `; table_speech=announce` when the
 mode is not `off`.
@@ -1046,6 +1061,10 @@ code"); it is empty with `off` or without blocks.
 - `none`: nothing bound, text unchanged
 - `other_language`: `Auto` text written in another language or script, unchanged
 - `unsupported_language`: explicit non-de/en/uk language, unchanged
+
+  For these three the prose stays unchanged, but with `table_speech` `announce` or
+  `narrate` its tables and code blocks are still replaced: announcements in English,
+  narrations in the table's language without language rules.
 - `timeout`: the rule passes exceeded their 5 s budget, the raw text is spoken
 - `error`: a rule raised, the raw text is spoken (the job's `text_optimization`
   also carries `error`)

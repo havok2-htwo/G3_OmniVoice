@@ -20,25 +20,32 @@ All notable changes to G3_OmniVoice are recorded here.
   before.
 - `narrate` sends tables of 1 to 8 rows and 1 to 4 columns to `{vllm_base_url}/v1/chat/completions` with the Genesis3
   verbalize prompts verbatim (default optimizer prompt, semantic contract, verbalize directive, token budget;
-  temperature 0.3, thinking off), all tables of a request at once and at most 20 s each, before the job is queued. A
+  temperature 0.3, thinking off), at most 20 s each, before the job is queued (a full queue rejects a narrate request
+  before the model call). Load bounds: at most four narrated tables per request (further ones are announced with
+  reason `narration_limit`), one HTTP client and one `/v1/models` lookup per request, at most four narration calls at
+  once per server. The base URL is normalized as on the admin vLLM page (a missing `http://` is added). A
   narration is spoken only when it was not cut at the token limit, every number in it is a cell value, it is not empty
   after the opaque-identifier step and the deterministic rules, and no sentence of 25+ characters repeats; anything
-  else, an error or a timeout gives the announcement. `vllm_base_url: "mock"` or the mock engine make no call.
+  else, an error or a timeout gives the announcement. `vllm_base_url: "mock"` or the mock engine make no call. A text
+  bound to no language (`fr`, `Auto` in another language) keeps its prose; its blocks are announced in English and a
+  narration gets no language rules (no English number words in French speech).
 - New modules `text_optimizer/markdown_table_parser.py` (port of `markdownTableParser.ts`), `opaque_identifiers.py`
-  (port of `opaqueIdentifiers.ts`, used only on narrations as in Genesis3), `table_speech.py` (block layer, verbalize
+  (port of `opaqueIdentifiers.ts`, used only on narrations as in Genesis3), `sentence_chunker.py` (port of
+  `sentenceChunker.ts` without the lead cuts of a stream's first chunk), `table_speech.py` (block layer, verbalize
   checks) and `table_narration.py` (prompts and the model call).
-- Reported in `text_optimization.table_speech` and `.blocks` (`kind`, `action`, `reason`, `rows`/`cols` or `lines`),
+- Reported in `text_optimization.table_speech` and `.blocks` (`kind`, `action`, `reason`, `rows`, `cols`, `lines`; the
+  keys a block does not use are `null`, and `blocks` is `null` with `off`),
   rules `table_announcement`, `code_block_announcement`, `table_narration`, and `; table_speech=...` at the end of
   `X-Text-Optimization`. Both dry-run routes take `table_speech` (omitted = the admin default) and narrate too.
 - Admin: `table_speech_default` (`off` by default, so existing clients hear no change; saved in
   `runtime_settings.json`, env `OMNIVOICE_TTS_TABLE_SPEECH_DEFAULT`) in the settings and `PUT /api/admin/settings`;
   Quick Synthesis has a "Tables & code" choice and the preview lists the blocks.
-- Deviations from Genesis3, which streams: the header of a table without edge pipes stays prose when its line holds a
-  sentence end followed by more text (Genesis3 asks its sentence chunker whether the line is still whole; abbreviations
-  and the lead-clause cut of a stream's first chunk are not modelled). The duplicate guard splits sentences with
-  OmniVoice's splitter, which also splits at line breaks. One buffered model call instead of a stream with a buffered
-  fallback. Error reasons are `error_<code>` (`timeout`, `connection`, `http_<status>`, `llm_unavailable`) instead of
-  the exception message.
+- Deviations from Genesis3, which streams: the header of a table without edge pipes is judged by the ported sentence
+  chunker on the header line alone (same answer as Genesis3's stream chunker, linear on long texts); the lead clause
+  and lead word cuts of a stream's first chunk are not modelled. U+2029 counts as one line break for finding blocks,
+  as in Genesis3. One buffered model call instead of a stream with a buffered fallback; the narration limits above are
+  OmniVoice's own. Error reasons are `error_<code>` (`timeout`, `connection`, `http_<status>`, `llm_unavailable`)
+  instead of the exception message.
 
 ### Changed - OmniVoice lists only Base (`task_types`)
 

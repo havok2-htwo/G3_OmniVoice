@@ -132,7 +132,9 @@ Useful notes:
   Spalten Name und Punkte. Die Details stehen im Chat.`), `"narrate"` has the configured
   vLLM narrate tables of up to 8 rows and 4 columns and announces everything else and
   every narration that fails its checks (invented numbers, cut at the token limit, error,
-  20 s timeout). Omitted means the admin default `table_speech_default` (default `off`)
+  20 s timeout; at most four narrated tables per request, four model calls at once per
+  server). A text bound to no language keeps its prose; its blocks are announced in
+  English and narrations get no language rules. Omitted means the admin default `table_speech_default` (default `off`)
   for public requests; invalid values give `422`; also read from `metadata.table_speech`.
   Details: `API_DOCUMENTATION.md`, section "Tables and code".
 

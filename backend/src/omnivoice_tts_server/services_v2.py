@@ -323,7 +323,7 @@ class QueueService:
         'off', so such requests keep today's sentences byte for byte. Runs in a thread: the
         rule passes are CPU-bound regex work (about 1 s for a 25k-character input).
         """
-        from .text_optimizer.modes import resolve_text_optimization_mode
+        from .text_optimizer.modes import resolve_table_speech_mode, resolve_text_optimization_mode
 
         try:
             mode = resolve_text_optimization_mode(
@@ -332,14 +332,24 @@ class QueueService:
                 getattr(self.settings, 'text_optimization_default', 'off'),
                 owner_scope,
             )
+            # Tables and code blocks only matter for the deterministic mode; with 'off' the text stays raw.
+            table_speech = resolve_table_speech_mode(
+                request.table_speech,
+                request.metadata,
+                getattr(self.settings, 'table_speech_default', 'off'),
+                owner_scope,
+            )
         except ValueError as exc:
             raise RuntimeError(str(exc)) from exc
         if mode != 'deterministic':
             return text, None
-        from .text_optimizer.service import optimize_request_text
+        from .text_optimizer.service import optimize_request_text_async
 
-        # Shared with the dry-run preview: raw-text fallback on a rule error or timeout.
-        outcome = await asyncio.to_thread(optimize_request_text, text, request.language)
+        # Shared with the dry-run preview: raw-text fallback on a rule error or timeout. table_speech
+        # 'narrate' awaits the vLLM narrations here (before the job is queued), then runs the rules.
+        outcome = await optimize_request_text_async(
+            text, request.language, table_speech=table_speech, settings=self.settings
+        )
         if not outcome.text:
             raise RuntimeError('Input text is empty after text optimization')
         return outcome.text, outcome.as_dict()

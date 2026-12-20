@@ -89,6 +89,7 @@ RUNTIME_SETTINGS_FIELDS = {
     'position_temperature',
     'class_temperature',
     'text_optimization_default',
+    'table_speech_default',
     # Engine selection (live switch: POST /api/admin/runtime/backend). An explicit
     # OMNIVOICE_TTS_RUNTIME_BACKEND env var still wins over the saved value at startup.
     'runtime_backend',
@@ -326,6 +327,9 @@ class Settings(BaseSettings):
     # Spoken-text optimization for public requests that do not set text_optimization
     # themselves ('off' | 'deterministic'). Benchmarks and finetune jobs stay 'off'.
     text_optimization_default: Literal['off', 'deterministic'] = 'off'
+    # Tables and code blocks of public requests that do not set table_speech themselves, only with
+    # text_optimization 'deterministic': 'off' | 'announce' | 'narrate' (narrate uses vllm_base_url).
+    table_speech_default: Literal['off', 'announce', 'narrate'] = 'off'
     # Set by engine_switch while a non-OmniVoice engine is active (see persisted_overrides).
     _persisted_overrides_store: dict[str, Any] = PrivateAttr(default_factory=dict)
 

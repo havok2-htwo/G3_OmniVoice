@@ -8,9 +8,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from ..text_optimizer.modes import parse_text_optimization_mode
+from ..text_optimizer.modes import parse_table_speech_mode, parse_text_optimization_mode
 
 TextOptimizationMode = Literal['off', 'deterministic']
+# Tables and code blocks with text_optimization 'deterministic' (Genesis3 ttsTableSpeech).
+TableSpeechMode = Literal['off', 'announce', 'narrate']
 
 # Upper bounds (seconds) for the per-request silence padding / fade that metadata may
 # forward to omnivoice >= 0.2 (upstream default 0.1 s each).
@@ -146,6 +148,10 @@ class SpeechRequest(BaseModel):
     # None = admin default (text_optimization_default) for public requests, 'off' otherwise.
     # Also accepts true/false. 'llm' is reserved. ref_text / instructions are never touched.
     text_optimization: TextOptimizationMode | None = None
+    # Tables and code blocks, only with text_optimization 'deterministic': 'off' (Markdown rules), 'announce'
+    # (a short announcement per block) or 'narrate' (small tables narrated by the configured vLLM, else announced).
+    # None = admin default (table_speech_default) for public requests, 'off' otherwise. Also metadata.table_speech.
+    table_speech: TableSpeechMode | None = None
     # kbit/s of response_format "opus" (Ogg/Opus): 64, 96 or 128; None = 64. Other formats ignore it.
     opus_bitrate: Literal[64, 96, 128] | None = None
     # Ming delivery controls for cloned voices (English values or German aliases; other engines ignore them).
@@ -180,12 +186,19 @@ class SpeechRequest(BaseModel):
     def _validate_text_optimization(cls, value: Any) -> str | None:
         return parse_text_optimization_mode(value)
 
+    @field_validator('table_speech', mode='before')
+    @classmethod
+    def _validate_table_speech(cls, value: Any) -> str | None:
+        return parse_table_speech_mode(value)
+
     @field_validator('metadata')
     @classmethod
     def _validate_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
         # Same 422 as the top-level fields for the metadata forms OpenAI SDK clients use.
         if 'text_optimization' in value:
             parse_text_optimization_mode(value['text_optimization'])
+        if 'table_speech' in value:
+            parse_table_speech_mode(value['table_speech'])
         for key in METADATA_SECONDS_LIMITS:
             bounded_metadata_seconds(key, value.get(key))
         return value
@@ -195,11 +208,28 @@ class SpeechRequest(BaseModel):
         return {key: getattr(self, key) for key in DELIVERY_FIELDS if getattr(self, key) is not None}
 
 
+class TextOptimizationBlock(BaseModel):
+    """What table_speech did with one table or code block."""
+
+    kind: Literal['table', 'code']
+    # 'announce': the block was announced; 'narrate': the model's narration is spoken.
+    action: Literal['announce', 'narrate']
+    # Why it was announced (code_block, unparseable_table, empty_table, announce_mode, size_threshold,
+    # cut_at_token_limit, numeric_anchor_violation, empty_narration, integrity_duplicated_sentence, error_<code>).
+    reason: str | None = None
+    rows: int | None = None
+    cols: int | None = None
+    lines: int | None = None
+
+
 class TextOptimizationInfo(BaseModel):
     mode: TextOptimizationMode
     language: str | None = None
     binding_origin: str = 'none'
     applied_rules: list[str] = Field(default_factory=list)
+    # Optional, so jobs recorded before table_speech existed still validate.
+    table_speech: TableSpeechMode | None = None
+    blocks: list[TextOptimizationBlock] | None = None
     spoken_text: str | None = None
 
 
@@ -207,6 +237,13 @@ class TextOptimizeRequest(BaseModel):
     input: str = Field(max_length=1_000_000)
     language: str | None = None
     stage: Literal['final', 'floor'] = 'final'
+    # None = the admin default (table_speech_default), as for a public synthesis request.
+    table_speech: TableSpeechMode | None = None
+
+    @field_validator('table_speech', mode='before')
+    @classmethod
+    def _validate_table_speech(cls, value: Any) -> str | None:
+        return parse_table_speech_mode(value)
 
 
 class TextOptimizeResponse(BaseModel):
@@ -214,6 +251,8 @@ class TextOptimizeResponse(BaseModel):
     applied_rules: list[str] = Field(default_factory=list)
     language: str | None = None
     binding_origin: str = 'none'
+    table_speech: TableSpeechMode = 'off'
+    blocks: list[TextOptimizationBlock] = Field(default_factory=list)
     sentences: list[str] = Field(default_factory=list)
 
 
@@ -464,6 +503,7 @@ class ServerSettingsResponse(BaseModel):
     position_temperature: float | None = None
     class_temperature: float | None = None
     text_optimization_default: TextOptimizationMode = 'off'
+    table_speech_default: TableSpeechMode = 'off'
     # Set when OMNIVOICE_TTS_RUNTIME_BACKEND pins the engine at startup (a live switch still
     # works, but the next start uses the env value again).
     runtime_backend_env: str | None = None
@@ -559,6 +599,7 @@ class ServerSettingsUpdateRequest(BaseModel):
     position_temperature: float | None = Field(default=None, ge=0.0, le=5.0)
     class_temperature: float | None = Field(default=None, ge=0.0, le=5.0)
     text_optimization_default: TextOptimizationMode | None = None
+    table_speech_default: TableSpeechMode | None = None
     # A different engine than the active one starts a live switch (same as POST /api/admin/runtime/backend).
     runtime_backend: RuntimeBackendName | None = None
     ming_model_id: str | None = None

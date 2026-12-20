@@ -236,7 +236,7 @@ ENGINE_SETTINGS_FIELDS: dict[str, tuple[str, ...]] = {
 # PUT /api/admin/settings fields of the whole service, whichever engine runs.
 SERVER_SETTINGS_FIELDS: tuple[str, ...] = (
     'whisper_base_url', 'vllm_base_url', 'vllm_model', 'wer_concurrency', 'wer_transcription_concurrency',
-    'queue_limit', 'max_input_chars', 'text_optimization_default', 'sentence_chunking',
+    'queue_limit', 'max_input_chars', 'text_optimization_default', 'table_speech_default', 'sentence_chunking',
 )
 assert set(ENGINE_SETTINGS_FIELDS) == set(ENGINES)
 assert {name for names in ENGINE_SETTINGS_FIELDS.values() for name in names} <= set(ServerSettingsUpdateRequest.model_fields)

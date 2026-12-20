@@ -399,6 +399,7 @@ def _settings_response(settings: Any, synthesizer: Any = None, switcher: Any = N
         position_temperature=settings.position_temperature,
         class_temperature=settings.class_temperature,
         text_optimization_default=_text_optimization_default(settings),
+        table_speech_default=_table_speech_default(settings),
         runtime_backend_env=env_backend_override(),
         runtime_backend_pending=switcher.pending_backend if switcher is not None else None,
         output_sample_rate=_output_sample_rate(settings, synthesizer, switcher.pending_backend if switcher is not None else None),
@@ -480,6 +481,11 @@ def _text_optimization_default(settings: Any) -> str:
     return value if value in ('off', 'deterministic') else 'off'
 
 
+def _table_speech_default(settings: Any) -> str:
+    value = getattr(settings, 'table_speech_default', 'off')
+    return value if value in ('off', 'announce', 'narrate') else 'off'
+
+
 def _text_optimization_info(job: Any) -> TextOptimizationInfo | None:
     if not getattr(job, 'text_optimization', None):
         return None
@@ -492,7 +498,11 @@ def _text_optimization_headers(job: Any) -> dict[str, str]:
     if not info:
         return {}
     rules = ','.join(info.get('applied_rules') or [])
-    return {'X-Text-Optimization': f"{info.get('mode')}; language={info.get('language') or 'none'}; rules={rules}"}
+    value = f"{info.get('mode')}; language={info.get('language') or 'none'}; rules={rules}"
+    table_speech = info.get('table_speech')
+    if table_speech and table_speech != 'off':
+        value += f'; table_speech={table_speech}'
+    return {'X-Text-Optimization': value}
 
 
 def _voice_items(request: Request, *, include_details: bool = False) -> list[VoiceProfileListItem]:
@@ -1297,6 +1307,8 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
         settings.class_temperature = payload.class_temperature
     if payload.text_optimization_default is not None:
         settings.text_optimization_default = payload.text_optimization_default
+    if payload.table_speech_default is not None:
+        settings.table_speech_default = payload.table_speech_default
     # Ming engine knobs: read when the Ming model loads (switch, reload or restart).
     if payload.ming_model_id is not None and payload.ming_model_id.strip():
         settings.ming_model_id = payload.ming_model_id.strip()
@@ -2143,7 +2155,8 @@ async def optimize_text_preview(
     request: Request, payload: TextOptimizeRequest, api_key_id: str | None = Depends(authorize_api_key)
 ) -> TextOptimizeResponse:
     """Dry run of the deterministic text optimization: the spoken text and the sentences
-    a synthesis request with text_optimization='deterministic' would render."""
+    a synthesis request with text_optimization='deterministic' would render. table_speech
+    (None = the admin default) speaks tables and code blocks; 'narrate' calls the vLLM."""
     return await _optimize_text_preview(request, payload)
 
 
@@ -2156,7 +2169,8 @@ async def admin_optimize_text_preview(request: Request, payload: TextOptimizeReq
 async def _optimize_text_preview(request: Request, payload: TextOptimizeRequest) -> TextOptimizeResponse:
     from ..prompt_batch import split_sentences
     from ..text_optimizer.omnivoice_tags import render_inline_tags
-    from ..text_optimizer.service import optimize_request_text
+    from ..text_optimizer.modes import resolve_table_speech_mode
+    from ..text_optimizer.service import optimize_request_text_async
 
     settings = request.app.state.settings
     text = (payload.input or '').strip()
@@ -2170,7 +2184,11 @@ async def _optimize_text_preview(request: Request, payload: TextOptimizeRequest)
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=f'Input text is {len(text)} characters; the limit is {max_input}.',
         )
-    outcome = await asyncio.to_thread(optimize_request_text, text, payload.language, stage=payload.stage)
+    # The admin default as a public synthesis request gets it.
+    table_speech = resolve_table_speech_mode(payload.table_speech, None, _table_speech_default(settings), 'public')
+    outcome = await optimize_request_text_async(
+        text, payload.language, stage=payload.stage, table_speech=table_speech, settings=settings
+    )
     # Inline tags as the active engine gets them (QueueService.submit does the same).
     outcome.text = render_inline_tags(outcome.text, settings.runtime_backend).strip()
     if not outcome.text:
@@ -2188,6 +2206,8 @@ async def _optimize_text_preview(request: Request, payload: TextOptimizeRequest)
         applied_rules=outcome.applied_rules,
         language=outcome.language,
         binding_origin=outcome.binding_origin,
+        table_speech=outcome.table_speech,
+        blocks=outcome.blocks,
         sentences=sentences,
     )
 

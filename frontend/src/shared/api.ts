@@ -167,6 +167,7 @@ export interface ServerSettings {
   position_temperature?: number | null;
   class_temperature?: number | null;
   text_optimization_default?: TextOptimizationMode;
+  table_speech_default?: TableSpeechMode;
   /** Set when OMNIVOICE_TTS_RUNTIME_BACKEND pins the engine at startup. */
   runtime_backend_env?: string | null;
   /** Engine a running live switch is moving to. */
@@ -346,11 +347,26 @@ export interface StreamDoneEvent {
 
 export type TextOptimizationMode = "off" | "deterministic";
 
+/** Tables and code blocks with text optimization 'deterministic' (Genesis3 "Tabellen & Code vorlesen"). */
+export type TableSpeechMode = "off" | "announce" | "narrate";
+
+/** What table_speech did with one table or code block. */
+export interface TextOptimizationBlock {
+  kind: "table" | "code";
+  action: "announce" | "narrate";
+  reason?: string | null;
+  rows?: number | null;
+  cols?: number | null;
+  lines?: number | null;
+}
+
 export interface TextOptimizationInfo {
   mode: TextOptimizationMode;
   language?: string | null;
   binding_origin?: string;
   applied_rules: string[];
+  table_speech?: TableSpeechMode | null;
+  blocks?: TextOptimizationBlock[] | null;
   spoken_text?: string | null;
 }
 
@@ -359,6 +375,8 @@ export interface TextOptimizeResponse {
   applied_rules: string[];
   language?: string | null;
   binding_origin: string;
+  table_speech?: TableSpeechMode;
+  blocks?: TextOptimizationBlock[];
   sentences: string[];
 }
 

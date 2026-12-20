@@ -136,6 +136,17 @@ const FIELDS: Partial<Record<SettingKey, FieldDef>> = {
       { value: "deterministic", label: "deterministic (de/en/uk)" },
     ],
   },
+  table_speech_default: {
+    kind: "select",
+    label: "Tables & code (default)",
+    help: "Default for API requests without their own table_speech field; acts only with text optimization 'deterministic'. 'off': tables are read row by row and code blocks are skipped. 'announce': each table or code block is replaced by a short announcement (columns, rows, language of the code). 'narrate': small tables (up to 8 rows and 4 columns) are narrated by the configured vLLM; larger tables, code blocks and any failed or doubtful narration are announced. Narrate delays the first audio until the narration is back (at most 20 s per table).",
+    fallback: "off",
+    options: [
+      { value: "off", label: "off" },
+      { value: "announce", label: "announce" },
+      { value: "narrate", label: "narrate (vLLM)" },
+    ],
+  },
   sentence_chunking: { kind: "toggle", label: "Sentence chunking", help: "Splits long texts into sentences. Streams become audible sooner and sentences can be batched.", fallback: true },
 };
 

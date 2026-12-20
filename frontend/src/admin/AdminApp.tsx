@@ -40,6 +40,7 @@ import {
   type ServerSettings,
   type SynthStreamEvent,
   type TaskType,
+  type TableSpeechMode,
   type TextOptimizationMode,
   type TextOptimizeResponse,
   type VllmModelsResponse,
@@ -235,6 +236,7 @@ const ADMIN_HELP = {
   mingReferenceMode: "Ming: how the clone voice is used. full = reference audio + transcript + speaker embedding (normal cloning). speaker only = only the speaker embedding, so the reference's delivery does not override the instruction. auto = speaker only as soon as emotion, rate, pitch or volume is set, otherwise full.",
   mingTags: "Ming: inserts a sound tag at the cursor. Tags are not read aloud; an engine without the tag removes it.",
   quickSeed: "Seed for more reproducible runs. Leave empty for random output.",
+  quickTableSpeech: "Tables and code blocks for this run (text optimization 'deterministic' only). Default = server setting. 'off': rows are read as lists, code is skipped. 'announce': a short announcement per block. 'narrate': small tables are narrated by the configured vLLM, everything else is announced.",
   quickTextOptimization: "Text optimization for this run: dates, times, numbers, units, URLs and Markdown are written out for German, English and Ukrainian. Default = server setting. Preview shows the spoken text without synthesis (with 'off' the original text). With language Auto, Ukrainian is detected from its letters, German or English from the spelling (24.09.2026, 14:30 Uhr, 3:30 PM) or typical words; other languages stay unchanged.",
   refreshVllmModels: "Reads the model list from the configured vLLM server again.",
   refreshRuntimeDevices: "Reads the CPU and CUDA devices again.",
@@ -390,6 +392,7 @@ export function AdminApp() {
   const [quickMingDelivery, setQuickMingDelivery] = useState<MingDeliveryDraft>(EMPTY_MING_DELIVERY);
   const quickTextRef = useRef<HTMLTextAreaElement | null>(null);
   const [quickTextOptimization, setQuickTextOptimization] = useState<"" | TextOptimizationMode>("");
+  const [quickTableSpeech, setQuickTableSpeech] = useState<"" | TableSpeechMode>("");
   const [quickOptimizePreview, setQuickOptimizePreview] = useState<TextOptimizeResponse | null>(null);
   const [quickMetrics, setQuickMetrics] = useState<JobMetrics | null>(null);
   // Shown inside the Quick Synthesis card: on a phone the page banners sit far above it.
@@ -1110,7 +1113,7 @@ export function AdminApp() {
       const preview = await apiFetch<TextOptimizeResponse>("/api/admin/text/optimize", {
         method: "POST",
         adminKey,
-        body: { input: quickText, language: quickRequestLanguage },
+        body: { input: quickText, language: quickRequestLanguage, table_speech: quickTableSpeech || null },
       });
       setQuickOptimizePreview(preview);
     } catch (previewError) {
@@ -1163,6 +1166,7 @@ export function AdminApp() {
           response_format: "pcm",
           seed: quickReadsSeed && parsedSeed !== null && Number.isFinite(parsedSeed) ? parsedSeed : null,
           text_optimization: quickTextOptimization || null,
+          table_speech: quickTableSpeech || null,
           ...(mingEngineActive ? mingDeliveryFields(quickMingDelivery) : {}),
         },
         onEvent: (event: SynthStreamEvent) => {
@@ -1172,7 +1176,7 @@ export function AdminApp() {
             const info = event.text_optimization;
             setQuickOptimizePreview(
               info
-                ? { text: info.spoken_text ?? "", applied_rules: info.applied_rules, language: info.language, binding_origin: info.binding_origin ?? "none", sentences: [] }
+                ? { text: info.spoken_text ?? "", applied_rules: info.applied_rules, language: info.language, binding_origin: info.binding_origin ?? "none", table_speech: info.table_speech ?? undefined, blocks: info.blocks ?? undefined, sentences: [] }
                 : null,
             );
           }
@@ -1968,6 +1972,14 @@ export function AdminApp() {
             <option value="off">off</option>
             <option value="deterministic">deterministic</option>
           </select></label>
+          {quickOptimizationMode === "deterministic" ? (
+            <label>Tables & code<select value={quickTableSpeech} onChange={(event) => setQuickTableSpeech(event.target.value as "" | TableSpeechMode)}>
+              <option value="">Server default ({snapshot.settings.table_speech_default ?? "off"})</option>
+              <option value="off">off</option>
+              <option value="announce">announce</option>
+              <option value="narrate">narrate (vLLM)</option>
+            </select><span className="hint">{ADMIN_HELP.quickTableSpeech}</span></label>
+          ) : null}
         </div>
         <label>Text<textarea ref={quickTextRef} value={quickText} onChange={(event) => setQuickText(event.target.value)} /><span className="hint">{ADMIN_HELP.quickText}</span></label>
         {mingEngineActive ? (
@@ -2065,6 +2077,9 @@ export function AdminApp() {
           <dl className="kv-list">
             <div><dt>Language</dt><dd>{quickOptimizePreview.language ?? "none"} ({quickOptimizePreview.binding_origin})</dd></div>
             <div><dt>Rules</dt><dd>{quickOptimizePreview.applied_rules.length ? quickOptimizePreview.applied_rules.join(", ") : "none"}</dd></div>
+            {quickOptimizePreview.blocks?.length ? (
+              <div><dt>Tables & code</dt><dd>{quickOptimizePreview.blocks.map((block) => `${block.kind} ${block.action}${block.reason ? ` (${block.reason})` : ""}`).join(", ")}</dd></div>
+            ) : null}
           </dl>
           <p className="preview-text">{quickOptimizePreview.text}</p>
         </div>

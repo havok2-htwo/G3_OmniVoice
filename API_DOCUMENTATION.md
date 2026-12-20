@@ -281,6 +281,8 @@ Notes:
   point.
 - `text_optimization` turns on spoken-text optimization for German, English and Ukrainian
   (see below).
+- `table_speech` (`off`, `announce`, `narrate`) decides how tables and code blocks are spoken
+  when `text_optimization` is `deterministic` (see below).
 
 ### Delivery controls (Ming)
 
@@ -423,7 +425,7 @@ it can produce more chunks.
 Where the result shows up:
 
 - `POST /api/v1/synthesize` response and `GET /api/admin/jobs/{job_id}`:
-  `text_optimization` = `{mode, language, binding_origin, applied_rules, spoken_text}`
+  `text_optimization` = `{mode, language, binding_origin, applied_rules, table_speech, blocks, spoken_text}`
   (`null` when the mode was `off`)
 - `POST /api/v1/synthesize/stream`: the `start` event carries the same object
 - `POST /v1/audio/speech` and `GET /v1/jobs/{job_id}/audio` (for jobs created with
@@ -440,6 +442,96 @@ client.audio.speech.create(model="tts-1", voice="Sonja", input="Am 24.09. um 14:
 ```
 
 `POST /api/v1/text/optimize` shows the spoken text without synthesizing.
+
+#### Tables and code (`table_speech`)
+
+Genesis3's "Tabellen & Code vorlesen" (`ttsTableSpeech`, ported from Genesis3 `main` at
+`cf935b642`). It decides how Markdown tables and fenced code blocks are spoken and acts
+**only together with `text_optimization: "deterministic"`**; with `text_optimization` `off`
+the text is sent raw, tables and code included, whatever `table_speech` says.
+
+| Value | Meaning |
+| --- | --- |
+| omitted / `null` / `""` / `"default"` | admin default `table_speech_default` (default `off`) for public requests; always `off` for benchmark, WER and finetune jobs |
+| `"off"` | as before: the Markdown rules read each table row as a list (`Anna, sieben.`), a closed code fence is skipped |
+| `"announce"` | each table and code block is replaced by a short announcement in the text's language |
+| `"narrate"` | a table of 1 to 8 rows and 1 to 4 columns is narrated by the configured vLLM (`vllm_base_url`, `vllm_model`); larger and empty tables, code blocks and every narration that fails a check are announced |
+
+Any other value is rejected with `422` (also as `metadata.table_speech`). Precedence as for
+`text_optimization`: the field, then `metadata.table_speech`, then the admin default.
+
+Blocks are found in the raw request text, line by line: a table needs its separator row
+(`|---|---|`) directly under the header (`| A | B |`, or `A | B` without edge pipes when
+the separator has as many cells); its rows run until the first other line, a blank line
+included. A code block opens with a line starting with ```` ``` ```` or `~~~` and ends at
+the next such line (an unclosed one runs to the end). A lone `| ... |` line without a
+separator stays prose. The prose around the blocks is optimized exactly as with `off`; a
+text without blocks gives the same result as `off`.
+
+Announcements name no cell value. Columns are named when there are at most six short
+plain names, otherwise counted; a code block names the language of its fence
+(`ts` -> TypeScript, `bash`, `py`, ...) and its non-empty lines. The language is the one
+bound for the whole request text (`de`, `en`, `uk`; English when none is bound), never the
+block's own: a TypeScript block in a German text is announced in German. Example
+(`language: "de"`, `table_speech: "announce"`):
+
+````text
+Hier die Übersicht:
+
+| Name | Preis | Menge |
+|---|---|---|
+| Äpfel | 2,50 € | 3 kg |
+| Birnen | 1,99 € | 2 kg |
+
+Das kostet 5 € und mehr.
+
+```bash
+npm install
+npm test
+```
+````
+
+is spoken as
+
+```text
+Hier die Übersicht:
+Es folgt eine Tabelle mit zwei Zeilen und den Spalten Name, Preis und Menge. Die Details stehen im Chat.
+Das kostet fünf Euro und mehr.
+Es folgt ein Codeblock in Bash mit zwei Zeilen. Die Details stehen im Chat.
+```
+
+English: `A table with two rows and the columns Name and Price follows. The details are in
+the chat.`, `A code block in Python with three lines follows. ...`; Ukrainian: `Далі
+таблиця: два рядки, стовпці Дата і Сума. Подробиці в чаті.` With `"off"` the same table
+is spoken as `Name, Preis, Menge.` / `Äpfel, zwei Euro und fünfzig Cent, drei Kilogramm.` /
+... and the code block is dropped.
+
+`narrate` sends each qualifying table (header and rows as `Table columns: ...` /
+`Row 1: Name = Anna; Punkte = 7`) to `{vllm_base_url}/v1/chat/completions` with the
+Genesis3 verbalize prompts (temperature 0.3, thinking off), all tables of a request at
+once, at most 20 seconds each. The narration is only spoken when it was not cut at the
+token limit, every number in it is literally a cell value (an invented total or average
+fails), it is not empty after the deterministic rules, and no long sentence repeats;
+otherwise, and on any error or timeout, the table is announced. The model call happens
+before the job is queued, so `narrate` delays the first audio of texts with tables. With
+`vllm_base_url: "mock"` (or the mock engine) no call is made and tables are announced.
+
+The result reports the resolved mode and one entry per block, in
+`text_optimization.table_speech` and `text_optimization.blocks`
+(`{kind: "table"|"code", action: "announce"|"narrate", reason, rows, cols, lines}`; `reason`
+says why a block was announced: `code_block`, `unparseable_table`, `empty_table`,
+`announce_mode`, `size_threshold`, `cut_at_token_limit`, `numeric_anchor_violation`,
+`empty_narration`, `integrity_duplicated_sentence` or `error_<code>` such as `error_timeout`).
+`applied_rules` gains `table_announcement`, `code_block_announcement` or
+`table_narration`, and `X-Text-Optimization` ends with `; table_speech=announce` when the
+mode is not `off`.
+
+```python
+client.audio.speech.create(model="tts-1", voice="Sonja", input=answer_with_a_table,
+                           extra_body={"text_optimization": "deterministic", "table_speech": "announce",
+                                       "language": "de"})
+# or: extra_body={"metadata": {"text_optimization": "deterministic", "table_speech": "narrate"}}
+```
 
 ## Public API
 
@@ -914,11 +1006,14 @@ Purpose:
 - dry run of `text_optimization="deterministic"`: returns the spoken text and the
   sentences a synthesis request would render, without synthesizing
 - same API-key gate as the synthesis routes; `max_input_chars` applies (`413`)
+- `table_speech` (`off` | `announce` | `narrate`, omitted = the admin default
+  `table_speech_default`) previews tables and code blocks as synthesis speaks them;
+  `narrate` calls the vLLM here as well
 
 Request:
 
 ```json
-{ "input": "Am 24.09.2026 um 14:30 Uhr kostet es 29,90 €.", "language": "Deutsch", "stage": "final" }
+{ "input": "Am 24.09.2026 um 14:30 Uhr kostet es 29,90 €.", "language": "Deutsch", "stage": "final", "table_speech": "announce" }
 ```
 
 `stage` is `final` (default, what synthesis uses) or `floor`. `floor` keeps bare
@@ -933,9 +1028,14 @@ Response:
   "applied_rules": ["date_de_dmy", "time_de_hhmm", "currency_suffix"],
   "language": "de",
   "binding_origin": "request",
+  "table_speech": "announce",
+  "blocks": [],
   "sentences": ["Am vierundzwanzigsten September ... neunzig Cent."]
 }
 ```
+
+`blocks` lists what `table_speech` did with each table or code block (see "Tables and
+code"); it is empty with `off` or without blocks.
 
 `binding_origin` is one of:
 
@@ -1068,6 +1168,7 @@ Response fields include:
   differs from the settings (for example FlashInfer requested on Windows)
 - generation defaults such as `num_step`, `guidance_scale`, temperatures, and chunking controls
 - `text_optimization_default` (`off` | `deterministic`)
+- `table_speech_default` (`off` | `announce` | `narrate`)
 - `runtime_backend` (active engine), `runtime_backend_env` (set when `OMNIVOICE_TTS_RUNTIME_BACKEND`
   pins the engine at startup) and `runtime_backend_pending` (target of a running live switch)
 - Ming engine settings: `ming_model_id`, `ming_model_dir`, `ming_max_slots` (1-64, rows decoded at
@@ -1138,7 +1239,8 @@ Common request fields:
   "vllm_model": "Qwen/Qwen3.6-35B-A3B-FP8",
   "wer_concurrency": 4,
   "wer_transcription_concurrency": 16,
-  "text_optimization_default": "off"
+  "text_optimization_default": "off",
+  "table_speech_default": "off"
 }
 ```
 
@@ -1155,7 +1257,10 @@ takes the place of the default entry.
 
 `text_optimization_default` applies to public synthesis requests that do not send
 `text_optimization` themselves (env: `OMNIVOICE_TTS_TEXT_OPTIMIZATION_DEFAULT`).
-Benchmark, WER and finetune jobs ignore it.
+`table_speech_default` does the same for `table_speech` (env:
+`OMNIVOICE_TTS_TABLE_SPEECH_DEFAULT`, default `off`); it only acts on requests whose
+text optimization is `deterministic`, and `narrate` uses `vllm_base_url` / `vllm_model`.
+Benchmark, WER and finetune jobs ignore both.
 
 `runtime_backend` (`omnivoice` | `ming` | `audio8_realistic` | `audio8_preview` | `audio8_mini` | `audio8_onnx` |
 `phonon` | `mock`) different from the active engine

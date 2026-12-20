@@ -232,7 +232,8 @@ their saved values, which take precedence over these defaults.
   class temp 0.0, audio chunk 30.1 s / threshold 30 s, denoise + prompt
   preprocessing + output postprocessing on, sentence chunking on
 - WER: TTS wave 4, ASR concurrency 16, vLLM model `Qwen/Qwen3.6-35B-A3B-FP8`
-- Text optimization default `off` (`OMNIVOICE_TTS_TEXT_OPTIMIZATION_DEFAULT`)
+- Text optimization default `off` (`OMNIVOICE_TTS_TEXT_OPTIMIZATION_DEFAULT`), tables and code
+  default `off` (`OMNIVOICE_TTS_TABLE_SPEECH_DEFAULT`)
 
 ## Performance
 
@@ -388,6 +389,13 @@ details in `docs/perf-experiments-2026-12-15.md`), all bit-identical:
   `off`, so existing clients hear no change; benchmarks and WER runs always stay
   off. The admin Quick Synthesis panel has a mode switch and a text preview
   (`POST /api/v1/text/optimize`).
+- **Tables and code (`table_speech`)** - Genesis3's "Tabellen & Code vorlesen" on top of
+  the deterministic text optimization: `"announce"` speaks a short announcement for each
+  Markdown table and code block instead of reading rows as lists (`Es folgt eine Tabelle
+  mit zwei Zeilen und den Spalten Name und Punkte. Die Details stehen im Chat.`),
+  `"narrate"` has the configured vLLM narrate small tables and falls back to the
+  announcement whenever a narration fails its checks. Ported from Genesis3 `main` at
+  `cf935b642`; the admin default `table_speech_default` is `off`.
 
 ## Notes
 

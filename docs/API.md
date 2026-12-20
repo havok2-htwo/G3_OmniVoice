@@ -125,6 +125,16 @@ Useful notes:
   `input`, `ref_text`, `instructions` and inline tags like `[laughter]` are never
   rewritten. OpenAI SDKs pass it via `extra_body` or `metadata.text_optimization`.
   Details: `API_DOCUMENTATION.md`, section "Text optimization".
+- `table_speech` (Genesis3 "Tabellen & Code vorlesen"), only with `text_optimization`
+  `deterministic`: `"off"` keeps today's reading (table rows as lists, closed code fences
+  skipped), `"announce"` replaces each Markdown table and code block with a short
+  announcement in the text's language (`Es folgt eine Tabelle mit zwei Zeilen und den
+  Spalten Name und Punkte. Die Details stehen im Chat.`), `"narrate"` has the configured
+  vLLM narrate tables of up to 8 rows and 4 columns and announces everything else and
+  every narration that fails its checks (invented numbers, cut at the token limit, error,
+  20 s timeout). Omitted means the admin default `table_speech_default` (default `off`)
+  for public requests; invalid values give `422`; also read from `metadata.table_speech`.
+  Details: `API_DOCUMENTATION.md`, section "Tables and code".
 
 ### Ming delivery controls
 
@@ -343,8 +353,9 @@ Response:
 }
 ```
 
-`text_optimization` is `{mode, language, binding_origin, applied_rules, spoken_text}`
-when the request ran with text optimization.
+`text_optimization` is `{mode, language, binding_origin, applied_rules, table_speech, blocks, spoken_text}`
+when the request ran with text optimization (`blocks`: one `{kind, action, reason, rows, cols, lines}` per table
+or code block when `table_speech` was not `off`).
 
 ### Synthesize Event Stream
 
@@ -411,7 +422,8 @@ header, so read `sample_rate` from `GET /api/v1/capabilities`, or set
 `audio8_output_sample_rate=24000`.
 
 When text optimization ran, the response has a header like
-`X-Text-Optimization: deterministic; language=de; rules=date_de_dmy,time_de_hhmm`.
+`X-Text-Optimization: deterministic; language=de; rules=date_de_dmy,time_de_hhmm`
+(with `; table_speech=announce` or `narrate` appended when tables and code were spoken that way).
 
 ### Text Optimization Preview
 
@@ -421,11 +433,12 @@ Content-Type: application/json
 ```
 
 ```json
-{ "input": "Am 24.09.2026 um 14:30 Uhr kostet es 29,90 €.", "language": "Deutsch" }
+{ "input": "Am 24.09.2026 um 14:30 Uhr kostet es 29,90 €.", "language": "Deutsch", "table_speech": "announce" }
 ```
 
 Returns the spoken text, the Genesis3 rule names that fired, the bound language and
-its origin, and the sentences a synthesis request would render. Same API-key gate as
+its origin, `table_speech` and `blocks`, and the sentences a synthesis request would render
+(`table_speech` omitted = the admin default; `narrate` calls the vLLM). Same API-key gate as
 synthesis; `POST /api/admin/text/optimize` is the admin-session twin.
 
 ### Async Jobs
@@ -529,7 +542,8 @@ Common fields:
   "whisper_base_url": "http://127.0.0.1:7861",
   "wer_concurrency": 4,
   "wer_transcription_concurrency": 16,
-  "text_optimization_default": "off"
+  "text_optimization_default": "off",
+  "table_speech_default": "off"
 }
 ```
 

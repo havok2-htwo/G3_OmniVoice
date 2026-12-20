@@ -12,12 +12,15 @@ Ported from Genesis3 ``main`` at ``cf935b642`` (2026-12-20):
 
 Deviations, each because OmniVoice has whole texts instead of a stream:
 
-* An edge-less table header (Bug 828) is taken back from the prose only while Genesis3's sentence
-  chunker would still hold the whole line (``tryRetractLine``). Here that is modelled as: the header
-  line holds no sentence end followed by more text ("Preis in Euro. Menge | Datum" stays prose). The
-  chunker's abbreviation list and the lead-clause cut of a stream's first chunk are not modelled.
-* The duplicate guard splits sentences with OmniVoice's own splitter (``prompt_batch.SENTENCE_SPLIT_RE``,
-  no merging) instead of Genesis3's ``SentenceChunker``; it also splits at line breaks.
+* Genesis3 takes an edge-less table header (Bug 828) back from its sentence chunker only while the
+  chunker still holds the whole line (``tryRetractLine``). Here the header line alone goes through the
+  ported ``SentenceChunker`` (``sentence_chunker.py``). That gives the same answer as the stream's
+  chunker with all prose before it: a sentence end on an earlier line is cut before the header's
+  first visible character, the abbreviation walk-back stops at the line break, and whether a mark
+  inside the header ends a sentence depends only on the header line. It stays linear on long texts.
+  Not modelled: the lead clause and lead word cuts of a stream's first chunk.
+* Line breaks: CRLF, CR, U+2028 and U+2029 are all one line break for the segmentation, as Genesis3's
+  ``feed`` unifies them; only the prose of the 'off' path keeps OmniVoice's paragraph reading of U+2029.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from .reference_links import (
     strip_link_reference_definitions_for_tts,
     strip_stack_trace_frames_for_tts,
 )
+from .sentence_chunker import SentenceChunker, split_chunker_sentences
 from .shared import (
     remove_invisible_characters_for_tts,
     remove_zero_width_joiners_for_tts,
@@ -60,6 +64,9 @@ TABLE_SPEECH_BLOCK_MODES = ("announce", "narrate")
 VERBALIZE_MAX_NARRATE_ROWS = 8
 VERBALIZE_MAX_NARRATE_COLS = 4
 INTEGRITY_MIN_SENTENCE_CHARS = 25
+# OmniVoice only: at most this many tables of one request go to the model (Genesis3 narrates one
+# chunk at a time as the answer streams); every further table is announced (reason narration_limit).
+MAX_NARRATED_TABLES_PER_REQUEST = 4
 
 
 @dataclass
@@ -74,13 +81,11 @@ class TextSegment:
 
 # --- block layer (speculativeMessageStream.ts) ----------------------------------------------------
 
-# A sentence end inside a line with more text behind it: Genesis3's chunker cut a sentence there,
-# so the line can no longer be taken back as the header of a table without edge pipes.
-_SENTENCE_END_INSIDE_LINE = js(r"[.!?…][\"')\]}»›“”]*[ \t]+\S", "")
-
-
-def _header_still_whole(line: str) -> bool:
-    return not _SENTENCE_END_INSIDE_LINE.test(js_trim(line))
+def _chunker_keeps_line_whole(line: str) -> bool:
+    """``tryRetractLine`` after the line was pushed: no sentence end inside it was confirmed."""
+    chunker = SentenceChunker(min_words=1, language=None)
+    chunker.push_with_line_ends(line + "\n")
+    return chunker.try_retract_line(line)
 
 
 class _BlockLayer:
@@ -118,10 +123,11 @@ class _BlockLayer:
     def _opens_table_without_edge_pipes(self, line: str) -> bool:
         header = self.pipe_candidate
         self.pipe_candidate = None
-        if header is None or not is_markdown_separator_for(line, header) or not _header_still_whole(header):
+        if header is None or not is_markdown_separator_for(line, header):
             return False
-        # tryRetractLine: the header is the prose line pushed last.
-        if not self.prose_lines or self.prose_lines[-1] != header:
+        # The header is the prose line pushed last; the chunker gives it back unless a sentence end
+        # inside it was confirmed ("Preis in Euro. Menge | Datum" stays prose).
+        if not self.prose_lines or self.prose_lines[-1] != header or not _chunker_keeps_line_whole(header):
             return False
         self.prose_lines.pop()
         self.block_state = "table"
@@ -319,13 +325,16 @@ class BlockOutcome:
     lines: Optional[int] = None
 
     def as_dict(self) -> dict:
-        info = {"kind": self.kind, "action": self.action, "reason": self.reason}
-        if self.kind == "code":
-            info["lines"] = self.lines
-        else:
-            info["rows"] = self.rows
-            info["cols"] = self.cols
-        return info
+        """Every key, as TextOptimizationInfo's blocks carry them (rows/cols for a table, lines for code,
+        None for the others), so the job and stream objects match the synthesize response."""
+        return {
+            "kind": self.kind,
+            "action": self.action,
+            "reason": self.reason,
+            "rows": self.rows,
+            "cols": self.cols,
+            "lines": self.lines,
+        }
 
 
 def block_outcome(block: PreparedBlock, action: str, reason: Optional[str]) -> BlockOutcome:
@@ -345,9 +354,8 @@ def _normalize_integrity_sentence(value: str) -> str:
 
 
 def _split_integrity_sentences(text: str) -> list[str]:
-    from ..prompt_batch import split_sentences
-
-    sentences = split_sentences(text or "", enabled=True, short_sentence_merge_max_chars=0)
+    """``splitIntegritySentences``: Genesis3's chunker (minWords 1, no language), push then flush."""
+    sentences = split_chunker_sentences(text or "")
     return [normalized for normalized in (_normalize_integrity_sentence(s) for s in sentences) if normalized]
 
 
@@ -393,9 +401,11 @@ def check_verbalize_sentence_integrity(source_text: str, candidate_text: str) ->
 
 @dataclass
 class NarrationPlan:
-    """The tables of one text that narrate mode sends to the model: block index -> optimizer input."""
+    """The tables of one text that narrate mode sends to the model: block index -> optimizer input;
+    ``over_limit``: the block indices of qualifying tables beyond :data:`MAX_NARRATED_TABLES_PER_REQUEST`."""
 
     requests: dict[int, str] = field(default_factory=dict)
+    over_limit: list[int] = field(default_factory=list)
 
 
 def plan_narrations(text: str) -> NarrationPlan:
@@ -408,6 +418,9 @@ def plan_narrations(text: str) -> NarrationPlan:
             continue
         block = prepare_block(segment)
         if block.source and announcement_gate(block, "narrate") is None:
-            plan.requests[block_index] = narration_input(block)
+            if len(plan.requests) < MAX_NARRATED_TABLES_PER_REQUEST:
+                plan.requests[block_index] = narration_input(block)
+            else:
+                plan.over_limit.append(block_index)
         block_index += 1
     return plan

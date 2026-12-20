@@ -343,6 +343,12 @@ class QueueService:
             raise RuntimeError(str(exc)) from exc
         if mode != 'deterministic':
             return text, None
+        if table_speech == 'narrate':
+            # The narrate model calls take seconds: a full queue rejects the request before them,
+            # not after (submit checks again under the lock).
+            outstanding = len(self.store.waiting_requests) + len(self.store.active_request_ids)
+            if outstanding >= self.store.max_queue_size:
+                raise QueueSaturatedError('Queue saturated')
         from .text_optimizer.service import optimize_request_text_async
 
         # Shared with the dry-run preview: raw-text fallback on a rule error or timeout. table_speech

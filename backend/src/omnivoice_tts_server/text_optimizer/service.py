@@ -22,7 +22,7 @@ from .modes import (  # noqa: F401  (re-exported)
 from .omnivoice_tags import protect_inline_tags, restore_inline_tags
 from .opaque_identifiers import reduce_opaque_identifiers_for_tts
 from .pipeline import build_deterministic_tts_text
-from .table_narration import NarrationResult
+from .table_narration import NARRATION_LIMIT_REASON, NarrationResult
 from .table_speech import (
     TABLE_SPEECH_BLOCK_MODES,
     BlockOutcome,
@@ -135,8 +135,8 @@ class TextOptimizationOutcome:
             "applied_rules": list(self.applied_rules),
             "table_speech": self.table_speech,
         }
-        if self.table_speech != "off":
-            info["blocks"] = [dict(block) for block in self.blocks]
+        # None for 'off', as TextOptimizationInfo serializes it in the synthesize response.
+        info["blocks"] = [dict(block) for block in self.blocks] if self.table_speech != "off" else None
         if self.error:
             info["error"] = self.error
         return info
@@ -149,6 +149,14 @@ _LINE_BREAKS = regex.compile(r"\r\n?| | ")
 def _normalize_line_breaks(text: str) -> str:
     """CRLF / CR / U+2028 -> '\\n', U+2029 (paragraph separator) -> blank line."""
     return _LINE_BREAKS.sub(lambda m: "\n\n" if m.group(0) == " " else "\n", text)
+
+
+def _unify_line_breaks_for_blocks(text: str) -> str:
+    """Every line break as one, as Genesis3's stream ``feed`` reads it (``/\\r\\n?|[\\u2028\\u2029]/g``
+    to a line break): the table speech segmentation, where a table may use U+2029 between its lines.
+    The prose segments collapse blank lines anyway, so only the block boundaries differ from
+    :func:`_normalize_line_breaks`."""
+    return _LINE_BREAKS.sub("\n", text)
 
 
 def optimize_text(
@@ -260,6 +268,12 @@ def optimize_request_text(
 # --- table and code speech (table_speech 'announce' / 'narrate') ------------------------------------
 
 
+# Genesis3 runs the narration floor with the detected answer language; a language other than de/en/uk
+# gets no language passes there (only Markdown, post-processor, whitespace). OmniVoice detects only
+# de/en/uk, so an unbound text narrates with this stand-in for "some other language".
+UNBOUND_NARRATION_LANGUAGE = "und"
+
+
 def _merge_rules(target: list[str], rules: list[str]) -> None:
     for rule in rules:
         if rule not in target:
@@ -297,6 +311,8 @@ def _narrated_block(
     Genesis3 resolveGatedTtsSpeech checks a narration."""
     if narration is None:
         return None, "error_no_narration"
+    if narration.error == NARRATION_LIMIT_REASON:
+        return None, NARRATION_LIMIT_REASON
     if narration.error:
         return None, f"error_{narration.error}"
     # Bug 1025: a narration the output limit ended falls to the announcement.
@@ -317,16 +333,24 @@ def _narrated_block(
 
 
 def _speak_block(
-    segment: TextSegment, mode: str, language: str, narration: Optional[NarrationResult]
+    segment: TextSegment,
+    mode: str,
+    language: str,
+    narration: Optional[NarrationResult],
+    narration_language: Optional[str] = None,
 ) -> Optional[tuple[str, BlockOutcome, str]]:
-    """A table or code block as spoken text: (text, outcome, rule); None for a block of nothing."""
+    """A table or code block as spoken text: (text, outcome, rule); None for a block of nothing.
+
+    ``language``: the announcement language (de/en/uk). ``narration_language``: the language the
+    narration's opaque identifiers and floor read (default ``language``); for a text bound to no
+    language it is :data:`UNBOUND_NARRATION_LANGUAGE`, so the narration keeps its own language."""
     block = prepare_block(segment)
     if not block.source:
         return None
     reason = announcement_gate(block, mode)
     if reason is None:
         try:
-            spoken, reason = _narrated_block(block, language, narration)
+            spoken, reason = _narrated_block(block, narration_language or language, narration)
         except TimeoutError:
             raise
         except Exception as exc:  # noqa: BLE001 - as Genesis3: any error announces the table
@@ -356,7 +380,7 @@ def _optimize_text_with_blocks(
     joined with line breaks. A text without blocks is optimized exactly as with 'off'."""
     try:
         with time_budget(time_budget_seconds):
-            segments = segment_table_blocks(_normalize_line_breaks(text))
+            segments = segment_table_blocks(_unify_line_breaks_for_blocks(text))
     except TimeoutError:
         return TextOptimizationOutcome(
             mode="deterministic", text=text, binding_origin="timeout", table_speech=table_speech
@@ -367,6 +391,10 @@ def _optimize_text_with_blocks(
         return outcome
     bound, origin = resolve_optimizer_language(language, text)
     block_language = verbalize_language_for(bound)
+    # Announcements speak de/en/uk (English when nothing is bound, as Genesis3's announcement
+    # language); a narration speaks the table's own language and only gets the language passes of a
+    # bound language, never English number words inside French speech.
+    narration_language = bound or UNBOUND_NARRATION_LANGUAGE
     pieces: list[str] = []
     applied_rules: list[str] = []
     blocks: list[dict[str, Any]] = []
@@ -392,7 +420,7 @@ def _optimize_text_with_blocks(
                     continue
                 narration = (narrations or {}).get(block_index)
                 block_index += 1
-                spoken_block = _speak_block(segment, table_speech, block_language, narration)
+                spoken_block = _speak_block(segment, table_speech, block_language, narration, narration_language)
                 if spoken_block is None:
                     continue
                 block_text, outcome, rule = spoken_block
@@ -422,7 +450,7 @@ def _optimize_text_with_blocks(
 
 def _plan_narrations(text: str) -> NarrationPlan:
     with time_budget(OPTIMIZER_TIME_BUDGET_SECONDS):
-        return plan_narrations(_normalize_line_breaks(text))
+        return plan_narrations(_unify_line_breaks_for_blocks(text))
 
 
 async def narrate_request_tables(text: str, settings: Any) -> dict[int, NarrationResult]:
@@ -437,7 +465,10 @@ async def narrate_request_tables(text: str, settings: Any) -> dict[int, Narratio
         return {}
     from . import table_narration
 
-    return await table_narration.narrate_tables(plan.requests, settings)
+    narrations = await table_narration.narrate_tables(plan.requests, settings)
+    for index in plan.over_limit:
+        narrations[index] = NarrationResult("", error=NARRATION_LIMIT_REASON)
+    return narrations
 
 
 async def optimize_request_text_async(

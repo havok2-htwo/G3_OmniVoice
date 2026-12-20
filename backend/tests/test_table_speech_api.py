@@ -29,7 +29,7 @@ def fake_llm(monkeypatch):
     calls: list[str] = []
     answers: dict[str, object] = {'Anna': NarrationResult('Anna hat 7 Punkte, Ben hat 9 Punkte.')}
 
-    async def request_narration(verbalize_input: str, settings) -> NarrationResult:
+    async def request_narration(verbalize_input: str, settings, **_session) -> NarrationResult:
         calls.append(verbalize_input)
         for key, answer in answers.items():
             if key in verbalize_input:
@@ -55,11 +55,11 @@ def test_table_speech_needs_deterministic_optimization(tmp_path, fake_llm) -> No
     assert announced.spoken_text == ANNOUNCED
     assert announced.text_optimization['table_speech'] == 'announce'
     assert announced.text_optimization['blocks'] == [
-        {'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 2, 'cols': 2}
+        {'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 2, 'cols': 2, 'lines': None}
     ]
     plain = submit(queue, SpeechRequest(input=TABLE_TEXT, language='de', text_optimization=True))
     assert plain.spoken_text == PLAIN and plain.text_optimization['table_speech'] == 'off'
-    assert 'blocks' not in plain.text_optimization
+    assert plain.text_optimization['blocks'] is None
     assert fake_llm[0] == []
 
 

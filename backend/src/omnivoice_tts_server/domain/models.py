@@ -215,7 +215,8 @@ class TextOptimizationBlock(BaseModel):
     # 'announce': the block was announced; 'narrate': the model's narration is spoken.
     action: Literal['announce', 'narrate']
     # Why it was announced (code_block, unparseable_table, empty_table, announce_mode, size_threshold,
-    # cut_at_token_limit, numeric_anchor_violation, empty_narration, integrity_duplicated_sentence, error_<code>).
+    # narration_limit, cut_at_token_limit, numeric_anchor_violation, empty_narration,
+    # integrity_duplicated_sentence, error_<code>).
     reason: str | None = None
     rows: int | None = None
     cols: int | None = None

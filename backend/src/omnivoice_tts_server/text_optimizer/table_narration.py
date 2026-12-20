@@ -12,9 +12,14 @@ with its prompts taken verbatim from Genesis3 ``main`` at ``cf935b642`` (2026-12
 * ``stripFilterArtifacts`` from ``src/runtime/runtimeJsonFilters.ts``.
 
 The call goes to the OpenAI-compatible ``{vllm_base_url}/v1/chat/completions`` of the settings (model
-``vllm_model``, else the first of ``/v1/models``), temperature 0.3, thinking off. Genesis3 streams and
-falls back to a buffered call; OmniVoice makes one buffered call. ``vllm_base_url='mock'`` or the mock
-engine make no HTTP call: the table is then announced. Tests replace :func:`request_narration`.
+``vllm_model``, else the first of ``/v1/models``), temperature 0.3, thinking off. The base URL is read as
+the admin vLLM page reads it (a missing ``http://`` is added). Genesis3 streams and falls back to a
+buffered call; OmniVoice makes one buffered call. ``vllm_base_url='mock'`` or the mock engine make no
+HTTP call: the table is then announced. Tests replace :func:`request_narration`.
+
+Load bounds (OmniVoice only): one request narrates at most four tables (``table_speech.py``), its calls
+share one HTTP client and one model lookup, and at most :data:`MAX_CONCURRENT_NARRATIONS` calls run at
+once in the process; a call still waiting when its time is up announces its table.
 """
 
 from __future__ import annotations
@@ -22,7 +27,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
+import weakref
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
 import httpx
@@ -72,6 +79,10 @@ NARRATION_TEMPERATURE = 0.3
 # not arrive in time is announced.
 NARRATION_TIMEOUT_SECONDS = 20.0
 MODELS_TIMEOUT_SECONDS = 10.0
+# Narration calls in flight at once in the whole process (all requests together).
+MAX_CONCURRENT_NARRATIONS = 4
+# The reason a qualifying table beyond the per-request limit is announced.
+NARRATION_LIMIT_REASON = "narration_limit"
 ESTIMATED_CHARS_PER_TOKEN = 3
 
 
@@ -149,7 +160,11 @@ def strip_filter_artifacts(value: str) -> str:
 
 
 def _normalize_base_url(value: str) -> str:
+    """As the admin vLLM page (router_v2._normalize_vllm_base_url): a missing scheme becomes http://;
+    ``mock`` stays ``mock``."""
     normalized = (value or "").strip().rstrip("/")
+    if normalized and "://" not in normalized and normalized.lower() not in ("mock", "mock/v1"):
+        normalized = f"http://{normalized}"
     for suffix in ("/v1/models", "/v1/chat/completions", "/v1/completions", "/v1"):
         if normalized.lower().endswith(suffix):
             return normalized[: -len(suffix)].rstrip("/")
@@ -175,36 +190,88 @@ async def _resolve_model(client: httpx.AsyncClient, base_url: str, settings: Any
     return model
 
 
-async def request_narration(verbalize_input: str, settings: Any) -> NarrationResult:
-    """One verbalize call for one table's optimizer input (monkeypatched by the tests)."""
+@dataclass
+class NarrationSession:
+    """What the narrations of one request share: the HTTP client and the model, looked up once."""
+
+    client: httpx.AsyncClient
+    base_url: str
+    settings: Any
+    _model_task: Optional["asyncio.Task[str]"] = field(default=None, repr=False)
+
+    async def model(self) -> str:
+        if self._model_task is None:
+            self._model_task = asyncio.ensure_future(_resolve_model(self.client, self.base_url, self.settings))
+        # shield: a table that times out must not cancel the lookup the other tables wait for.
+        return await asyncio.shield(self._model_task)
+
+    def close_model_lookup(self) -> None:
+        task = self._model_task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()  # retrieved, so a failed lookup is not logged as never awaited
+
+
+async def request_narration(
+    verbalize_input: str, settings: Any, *, session: Optional[NarrationSession] = None
+) -> NarrationResult:
+    """One verbalize call for one table's optimizer input (monkeypatched by the tests). With a
+    ``session`` (narrate_tables) the call uses its client and model; alone it opens its own."""
     source = js_trim(verbalize_input or "")
     if not narration_available(settings):
         return NarrationResult("", error="llm_unavailable")
-    base_url = _normalize_base_url(str(settings.vllm_base_url))
+    if session is None:
+        base_url = _normalize_base_url(str(settings.vllm_base_url))
+        async with httpx.AsyncClient(timeout=NARRATION_TIMEOUT_SECONDS, trust_env=False) as client:
+            own = NarrationSession(client, base_url, settings)
+            try:
+                return await _post_narration(source, own)
+            finally:
+                own.close_model_lookup()
+    return await _post_narration(source, session)
+
+
+async def _post_narration(source: str, session: NarrationSession) -> NarrationResult:
     max_tokens, budget_target = verbalize_token_budget(source)
-    async with httpx.AsyncClient(timeout=NARRATION_TIMEOUT_SECONDS, trust_env=False) as client:
-        model = await _resolve_model(client, base_url, settings)
-        response = await client.post(
-            f"{base_url}/v1/chat/completions",
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": build_verbalize_system_prompt(budget_target)},
-                    {"role": "user", "content": build_verbalize_user_message(source)},
-                ],
-                "temperature": NARRATION_TEMPERATURE,
-                "max_tokens": max_tokens,
-                "chat_template_kwargs": {"enable_thinking": False},
-            },
-        )
-        response.raise_for_status()
-        choice = (response.json().get("choices") or [{}])[0]
+    client = session.client
+    base_url = session.base_url
+    model = await session.model()
+    response = await client.post(
+        f"{base_url}/v1/chat/completions",
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": build_verbalize_system_prompt(budget_target)},
+                {"role": "user", "content": build_verbalize_user_message(source)},
+            ],
+            "temperature": NARRATION_TEMPERATURE,
+            "max_tokens": max_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
+    )
+    response.raise_for_status()
+    choice = (response.json().get("choices") or [{}])[0]
     content = str(((choice.get("message") or {}).get("content")) or "")
     # Bug 1025: a narration the output limit ended is never spoken.
     if choice.get("finish_reason") == "length":
         return NarrationResult(source, cut_at_limit=True)
     # As TS: an empty answer stands for the unchanged input (the anchor check then decides).
     return NarrationResult(strip_filter_artifacts(content or source) or source)
+
+
+_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _narration_slots() -> asyncio.Semaphore:
+    """The process-wide bound on narration calls in flight (one semaphore per event loop)."""
+    loop = asyncio.get_running_loop()
+    semaphore = _SEMAPHORES.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_NARRATIONS)
+        _SEMAPHORES[loop] = semaphore
+    return semaphore
 
 
 def _error_code(exc: BaseException) -> str:
@@ -224,17 +291,44 @@ async def narrate_tables(
     narration comes back with ``error`` set, and its table is announced. Each call is bounded by
     ``timeout_seconds`` (default :data:`NARRATION_TIMEOUT_SECONDS`)."""
     timeout = NARRATION_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-
-    async def one(index: int, verbalize_input: str) -> tuple[int, NarrationResult]:
-        try:
-            result = await asyncio.wait_for(request_narration(verbalize_input, settings), timeout)
-        except Exception as exc:  # noqa: BLE001 - every failure means: announce the table
-            code = _error_code(exc)
-            logger.warning("table narration failed (%s); announcing the table instead", code)
-            return index, NarrationResult("", error=code)
-        return index, result
-
     if not requests:
         return {}
-    pairs = await asyncio.gather(*(one(index, text) for index, text in requests.items()))
-    return dict(pairs)
+    slots = _narration_slots()
+
+    async def bounded(verbalize_input: str, session: Optional[NarrationSession]) -> NarrationResult:
+        async with slots:
+            if session is None:
+                return await request_narration(verbalize_input, settings)
+            return await request_narration(verbalize_input, settings, session=session)
+
+    async def one(index: int, verbalize_input: str, session: Optional[NarrationSession]) -> tuple[int, NarrationResult]:
+        # The wait for a free slot counts toward the table's time: a busy model announces the table.
+        try:
+            result = await asyncio.wait_for(bounded(verbalize_input, session), timeout)
+        except Exception as exc:  # noqa: BLE001 - every failure means: announce the table
+            return index, NarrationResult("", error=_error_code(exc))
+        return index, result
+
+    async def run_all(session: Optional[NarrationSession]) -> dict[int, NarrationResult]:
+        pairs = await asyncio.gather(*(one(index, text, session) for index, text in requests.items()))
+        return dict(pairs)
+
+    if narration_available(settings):
+        base_url = _normalize_base_url(str(settings.vllm_base_url))
+        async with httpx.AsyncClient(timeout=NARRATION_TIMEOUT_SECONDS, trust_env=False) as client:
+            session = NarrationSession(client, base_url, settings)
+            try:
+                results = await run_all(session)
+            finally:
+                session.close_model_lookup()
+    else:
+        results = await run_all(None)
+    failures = Counter(result.error for result in results.values() if result.error)
+    if failures:
+        logger.warning(
+            "table narration failed for %d of %d tables (%s); announcing them instead",
+            sum(failures.values()),
+            len(results),
+            ", ".join(f"{code} x{count}" for code, count in sorted(failures.items())),
+        )
+    return results

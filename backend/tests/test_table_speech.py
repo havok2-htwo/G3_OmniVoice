@@ -356,7 +356,7 @@ def test_prose_with_pipes_stays_prose(text: str) -> None:
 
 def test_crlf_texts_are_segmented_after_the_line_break_unification() -> None:
     outcome = optimize_request_text('Die Werte:\r\nName | Punkte\r\n---|---\r\nAnna | 12\r\n', 'de', table_speech='announce')
-    assert outcome.blocks == [{'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 1, 'cols': 2}]
+    assert outcome.blocks == [{'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 1, 'cols': 2, 'lines': None}]
 
 
 def _golden_inputs() -> list[str]:
@@ -393,7 +393,7 @@ def test_off_keeps_tables_and_code_to_the_markdown_rules() -> None:
     text = 'So geht es:\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nDanach läuft es.'
     off = optimize_request_text(text, 'de')
     assert off.text == 'So geht es:\nDanach läuft es.'
-    assert off.table_speech == 'off' and 'table_speech' in off.as_dict() and 'blocks' not in off.as_dict()
+    assert off.table_speech == 'off' and 'table_speech' in off.as_dict() and off.as_dict()['blocks'] is None
 
 
 # --- the spoken text of a request ---------------------------------------------------------------------
@@ -413,8 +413,8 @@ def test_announce_replaces_each_block_and_keeps_the_prose() -> None:
     )
     assert outcome.applied_rules == ['table_announcement', 'currency_suffix', 'code_block_announcement']
     assert outcome.blocks == [
-        {'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 2, 'cols': 3},
-        {'kind': 'code', 'action': 'announce', 'reason': 'code_block', 'lines': 2},
+        {'kind': 'table', 'action': 'announce', 'reason': 'announce_mode', 'rows': 2, 'cols': 3, 'lines': None},
+        {'kind': 'code', 'action': 'announce', 'reason': 'code_block', 'rows': None, 'cols': None, 'lines': 2},
     ]
     assert outcome.as_dict()['table_speech'] == 'announce'
 
@@ -461,7 +461,7 @@ def test_narrate_speaks_a_checked_narration() -> None:
     outcome = narrate(NarrationResult('Anna hat 7 Punkte, Ben hat 9 Punkte.'))
     assert outcome.text == 'Punkte:\nAnna hat sieben Punkte, Ben hat neun Punkte.\nFertig.'
     assert outcome.applied_rules == ['table_narration']
-    assert outcome.blocks == [{'kind': 'table', 'action': 'narrate', 'reason': None, 'rows': 2, 'cols': 2}]
+    assert outcome.blocks == [{'kind': 'table', 'action': 'narrate', 'reason': None, 'rows': 2, 'cols': 2, 'lines': None}]
 
 
 @pytest.mark.parametrize(
@@ -484,7 +484,7 @@ def test_narrate_falls_back_to_the_announcement(narration, reason) -> None:
     assert outcome.text == (
         'Punkte:\nEs folgt eine Tabelle mit zwei Zeilen und den Spalten Name und Punkte. Die Details stehen im Chat.\nFertig.'
     )
-    assert outcome.blocks == [{'kind': 'table', 'action': 'announce', 'reason': reason, 'rows': 2, 'cols': 2}]
+    assert outcome.blocks == [{'kind': 'table', 'action': 'announce', 'reason': reason, 'rows': 2, 'cols': 2, 'lines': None}]
     assert outcome.applied_rules == ['table_announcement']
 
 
@@ -628,7 +628,7 @@ def test_request_narration_sends_the_genesis_call(monkeypatch) -> None:
 def test_narrate_tables_runs_concurrently_and_bounds_each_call(monkeypatch) -> None:
     import asyncio
 
-    async def slow(verbalize_input: str, settings) -> NarrationResult:
+    async def slow(verbalize_input: str, settings, **_session) -> NarrationResult:
         await asyncio.sleep(0.3 if 'fast' in verbalize_input else 5)
         return NarrationResult(verbalize_input)
 

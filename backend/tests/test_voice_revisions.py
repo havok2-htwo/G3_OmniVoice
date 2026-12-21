@@ -423,6 +423,8 @@ def test_replaced_voice_prompt_is_dropped_from_engine_and_off_disk(client):
 
     for synth in (MingSynthesizer(state.settings, state.store),
                   Audio8Synthesizer(state.settings, state.store, variant='audio8_onnx')):
+        state.store.voice_profiles[voice_id] = original  # each engine starts from the approved revision
+        state.store.prompt_cache.clear()
         on_disk = getattr(synth, 'on_cpu', False)
         engine = RecordingEngine()
         # The approved request renders first: the engine caches the prompt of the current revision.

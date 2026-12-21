@@ -25,7 +25,7 @@ from .engines import (
     fix_loaded_models,
     uses_voice_profiles,
 )
-from .domain.state import InMemoryStore
+from .domain.state import InMemoryStore, VoiceRevisionMismatch
 from .finetune import FinetuneService, FinetuneTrainer
 from .finetune.registry import seed_supported_models
 from .g3_load import LoadMiddleware, add_load_route, configure_load_meter
@@ -353,6 +353,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def model_not_loaded_handler(_: Request, exc: ModelNotLoadedError):
         # A model the admin did not load: refused, never loaded on request.
         return JSONResponse(status_code=404, content=exc.payload())
+
+    @app.exception_handler(VoiceRevisionMismatch)
+    async def voice_revision_mismatch_handler(_: Request, exc: VoiceRevisionMismatch):
+        return JSONResponse(status_code=409, content={'error': 'voice_revision_mismatch'})
 
     @app.exception_handler(KeyError)
     async def key_error_handler(_: Request, exc: KeyError):

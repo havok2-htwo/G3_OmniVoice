@@ -506,7 +506,8 @@ class MingSynthesizer:
 
     def _prompt_for(self, engine: Any, request: Any) -> Any:
         """The engine voice prompt of a request, or None for plain (uncloned) synthesis."""
-        profile = self._resolve_voice_profile(getattr(request, 'voice', None))
+        binding = getattr(request, '_voice_binding', None)
+        profile = binding.profile if binding is not None else self._resolve_voice_profile(getattr(request, 'voice', None))
         if profile is not None and profile.audio_bytes:
             ref_text = (getattr(request, 'ref_text', None) or profile.ref_text or '').strip()
             if not ref_text:

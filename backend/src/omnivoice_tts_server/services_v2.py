@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .config import Settings
-from .engines import served_model
+from .engines import served_model, switcher_for
 from .model_routing import model_setting
 from .domain.models import (
     BenchmarkCaseRequest,
@@ -44,7 +44,7 @@ from .domain.models import (
     WerBenchmarkSummary,
     delivery_controls_conflict,
 )
-from .domain.state import InMemoryStore, JobRecord, RequestState, utcnow
+from .domain.state import InMemoryStore, JobRecord, RequestState, VoiceRevisionMismatch, utcnow
 from .prompt_batch import chunk_pcm16le, split_sentences
 from .text_optimizer.omnivoice_tags import render_inline_tags
 from .runtime_v2 import BatchSynthesisItem, BatchSynthesisResult, query_nvidia_smi
@@ -206,6 +206,7 @@ class QueueService:
 
         load_client: the sender this job counts for on GET /v1/load from now until it ends, for jobs no HTTP request
         waits for (POST /v1/jobs). Internal jobs (benchmark, finetune, WER) count as 'omnivoice:<owner_scope>'."""
+        self._validate_voice_binding(request)
         text = (request.input or '').strip()
         if not text:
             raise RuntimeError('Missing input text')
@@ -260,6 +261,7 @@ class QueueService:
         )
 
         async with self.store.job_condition:
+            self._validate_voice_binding(request)
             total_outstanding = len(self.store.waiting_requests) + len(self.store.active_request_ids)
             if total_outstanding >= self.store.max_queue_size:
                 raise QueueSaturatedError('Queue saturated')
@@ -1601,6 +1603,7 @@ class QueueService:
         if job.metrics.get('ttfa_ms') is not None:
             self.store.ttfa_events.append((time.monotonic(), float(job.metrics['ttfa_ms'])))
 
+        job.request._voice_binding = None
         self.store.request_states.pop(job.job_id, None)
         if job.job_id in self.store.active_request_ids:
             self.store.active_request_ids.remove(job.job_id)
@@ -1630,6 +1633,7 @@ class QueueService:
         job.final_audio = None
         job.content_type = None
         job.pcm_parts = []
+        job.request._voice_binding = None
         self.store.request_states.pop(job.job_id, None)
         if job.job_id in self.store.active_request_ids:
             self.store.active_request_ids.remove(job.job_id)
@@ -1649,6 +1653,7 @@ class QueueService:
         job.eta_ms = 0
         job.error_message = message
         job.pcm_parts = []
+        job.request._voice_binding = None
         self.store.request_states.pop(job.job_id, None)
         if job.job_id in self.store.active_request_ids:
             self.store.active_request_ids.remove(job.job_id)
@@ -1675,7 +1680,17 @@ class QueueService:
             return TaskType.base
         return TaskType.custom_voice
 
+    def _validate_voice_binding(self, request: SpeechRequest) -> None:
+        binding = request._voice_binding
+        if binding is None:
+            return
+        switcher = switcher_for(self.store)
+        if binding.backend != self.settings.runtime_backend or (switcher is not None and switcher.switching):
+            raise VoiceRevisionMismatch
+
     def _voice_profile_for_request(self, request: SpeechRequest):
+        if request._voice_binding is not None:
+            return request._voice_binding.profile
         voice = request.voice
         if not voice:
             return None
@@ -1757,6 +1772,11 @@ class QueueService:
     def _validate_request_voice_model(self, request: SpeechRequest) -> None:
         task_type = self._task_type_for_request(request)
         voice_profile = self._voice_profile_for_request(request)
+        if request._voice_binding is not None:
+            if voice_profile is not None and (task_type != TaskType.base or not voice_profile.audio_bytes):
+                raise RuntimeError('The selected voice revision requires a saved reference audio sample and voice cloning.')
+            if voice_profile is None and (request.ref_audio or task_type != TaskType.custom_voice):
+                raise RuntimeError('The selected built-in voice revision requires built-in voice synthesis.')
         if task_type == TaskType.custom_voice and voice_profile is not None:
             raise RuntimeError(
                 f'Voice profile "{voice_profile.name}" requires the OmniVoice Base alias.'

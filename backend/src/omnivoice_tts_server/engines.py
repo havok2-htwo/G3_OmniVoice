@@ -1033,6 +1033,10 @@ class EngineSwitcher:
                 job = store.jobs.get(job_id)
                 if job is None or job.status in _TERMINAL_JOB:
                     continue
+                binding = getattr(job.request, '_voice_binding', None)
+                if binding is not None and binding.backend != settings.runtime_backend:
+                    queue._fail_job_locked(job, 'The speech engine changed after the voice revision was checked.')
+                    continue
                 job.request = map_speech_request(settings, job.request)
                 _resolve_delivery_conflict(job, settings.runtime_backend)
                 # A seed taken from the voice profile belongs to the old engine: resolve it for the new one.

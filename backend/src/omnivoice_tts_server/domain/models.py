@@ -4,11 +4,14 @@ import math
 import unicodedata
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
 from ..text_optimizer.modes import parse_table_speech_mode, parse_text_optimization_mode
+
+if TYPE_CHECKING:
+    from .state import VoiceBinding
 
 TextOptimizationMode = Literal['off', 'deterministic']
 # Tables and code blocks with text_optimization 'deterministic' (Genesis3 ttsTableSpeech).
@@ -130,6 +133,9 @@ class TaskType(str, Enum):
 
 
 class SpeechRequest(BaseModel):
+    # Set by the speech endpoint after checking the catalog, and kept by model_copy.
+    _voice_binding: VoiceBinding | None = PrivateAttr(default=None)
+
     input: str | None = None
     model: str | None = None
     voice: str | None = None
@@ -235,6 +241,10 @@ class TextOptimizationInfo(BaseModel):
     table_speech: TableSpeechMode | None = None
     blocks: list[TextOptimizationBlock] | None = None
     spoken_text: str | None = None
+
+
+class OpenAISpeechRequest(SpeechRequest):
+    expected_revision: str | None = None
 
 
 class TextOptimizeRequest(BaseModel):

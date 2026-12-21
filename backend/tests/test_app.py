@@ -402,7 +402,9 @@ def test_openai_compat_listings_match_open_webui_shapes() -> None:
 
     voices = client.get('/v1/voices').json()
     assert voices['object'] == 'list'
-    assert voices['data'] == voices['voices'] == audio_voices['voices']
+    assert voices['data'] == voices['voices']
+    legacy_voices = [{key: value for key, value in entry.items() if key != 'revision'} for entry in voices['data']]
+    assert legacy_voices == audio_voices['voices']
 
     plain_models = client.get('/api/v1/models').json()
     assert [entry['model_id'] for entry in plain_models] == model_ids

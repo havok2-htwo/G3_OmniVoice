@@ -9,6 +9,7 @@ import os
 import shutil
 import threading
 import time
+from copy import copy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -87,6 +88,7 @@ from ..domain.models import (
     SettingsPresetListResponse,
     SettingsPresetSaveRequest,
     SpeechJobCreateResponse,
+    OpenAISpeechRequest,
     SpeechRequest,
     SynthesisResultResponse,
     TaskType,
@@ -119,7 +121,9 @@ from ..domain.state import (
     SEED_ENGINES,
     STREAM_CHUNKS,
     STREAM_EVENTS,
+    VoiceBinding,
     VoiceProfileRecord,
+    VoiceRevisionMismatch,
     LIVE_THROUGHPUT_WINDOW_S,
     live_mean,
     live_throughput_x,
@@ -587,9 +591,30 @@ def _resolve_openai_voice(request: Request, raw_voice: str | None) -> tuple[str 
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Voice '{requested}' was not found.")
 
 
-def _coerce_openai_speech_request(request: Request, payload: SpeechRequest) -> SpeechRequest:
+def _built_in_voice_revision(backend: str, name: str) -> str:
+    return f'built-in:{backend}:{name}'
+
+
+def _coerce_openai_speech_request(request: Request, payload: OpenAISpeechRequest) -> OpenAISpeechRequest:
     settings = request.app.state.settings
-    voice, profile = _resolve_openai_voice(request, payload.voice)
+    try:
+        voice, profile = _resolve_openai_voice(request, payload.voice)
+    except HTTPException as exc:
+        if payload.expected_revision is not None and exc.status_code == status.HTTP_404_NOT_FOUND:
+            raise VoiceRevisionMismatch from exc
+        raise
+    if payload.expected_revision is not None:
+        if voice is None:
+            raise VoiceRevisionMismatch
+        backend = settings.runtime_backend
+        revision = profile.revision if profile is not None else _built_in_voice_revision(backend, voice)
+        if payload.expected_revision != revision:
+            raise VoiceRevisionMismatch
+        # The worker may start after a replacement or edit. Keep the approved prompt and engine seeds.
+        snapshot = copy(profile)
+        if snapshot is not None:
+            snapshot.engine_seeds = dict(snapshot.engine_seeds)
+        payload._voice_binding = VoiceBinding(backend, snapshot)
     model = _resolve_openai_model(request, payload.model)
     update: dict[str, Any] = {'model': model, 'voice': voice}
     if profile is not None:
@@ -618,16 +643,23 @@ def _openai_model_entries(request: Request) -> list[dict[str, Any]]:
     ]
 
 
-def _openai_voice_entries(request: Request) -> list[dict[str, Any]]:
-    return [
-        {
+def _openai_voice_entries(request: Request, *, include_revision: bool = False) -> list[dict[str, Any]]:
+    entries = []
+    state = request.app.state
+    for item in _voice_items(request):
+        entry = {
             'id': item.voice_id,
             'object': 'voice',
             'name': item.name,
             'source': item.source,
         }
-        for item in _voice_items(request)
-    ]
+        if include_revision:
+            entry['revision'] = (
+                _built_in_voice_revision(state.settings.runtime_backend, item.name)
+                if item.source == 'built-in' else state.store.voice_profiles[item.voice_id].revision
+            )
+        entries.append(entry)
+    return entries
 
 
 def _model_download_storage_root(settings: Any, storage_path: str | None = None) -> Path:
@@ -1995,8 +2027,8 @@ async def list_public_voices(request: Request, _: str | None = Depends(authorize
 
 @router.get('/v1/voices')
 async def list_voices_alias(request: Request, _: str | None = Depends(authorize_api_key)) -> dict[str, Any]:
-    entries = _openai_voice_entries(request)
-    return {'object': 'list', 'data': entries, 'voices': entries}
+    entries = _openai_voice_entries(request, include_revision=True)
+    return {'object': 'list', 'data': entries, 'voices': entries, 'capabilities': ['voice_revision']}
 
 
 @router.get('/v1/audio/voices')
@@ -2463,7 +2495,7 @@ async def synthesize_stream(request: Request, payload: SpeechRequest, api_key_id
 
 
 @router.post('/v1/audio/speech', response_model=None)
-async def speech(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> Response | StreamingResponse:
+async def speech(request: Request, payload: OpenAISpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> Response | StreamingResponse:
     queue: QueueService = request.app.state.queue_service
     payload = _coerce_openai_speech_request(request, payload)
     if payload.stream:

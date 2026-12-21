@@ -1605,7 +1605,8 @@ class OmniVoiceSynthesizer:
         return LANGUAGE_LABEL_TO_CODE.get(value.lower(), value)
 
     def _clone_prompt(self, request: SpeechRequest) -> Any:
-        voice_profile = self._resolve_voice_profile(request.voice)
+        binding = request._voice_binding
+        voice_profile = binding.profile if binding is not None else self._resolve_voice_profile(request.voice)
         if voice_profile and voice_profile.audio_bytes:
             ref_text = (request.ref_text or voice_profile.ref_text or '').strip()
             if not ref_text:

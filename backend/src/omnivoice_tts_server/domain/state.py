@@ -171,6 +171,26 @@ class VoiceProfileRecord:
     # The best seeds for the other engines (ming, phonon, audio8_*), same meaning as seed.
     engine_seeds: dict[str, int] = field(default_factory=dict)
 
+    revision: str = field(default_factory=lambda: uuid4().hex, init=False)
+    _revision_material: str = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._revision_material = self._material_fingerprint()
+
+    def _material_fingerprint(self) -> str:
+        # Bind the persisted token to both metadata and the separate WAV file.
+        material = json.dumps([
+            self.voice_id, self.name, self.source, self.ref_text,
+            hashlib.sha256(self.audio_bytes).hexdigest() if self.audio_bytes is not None else None,
+        ])
+        return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+    def refresh_revision(self) -> None:
+        material = self._material_fingerprint()
+        if material != self._revision_material:
+            self.revision = uuid4().hex
+            self._revision_material = material
+
     def seed_for_engine(self, engine: str | None) -> int | None:
         key = seed_engine_key(engine)
         if key == 'omnivoice':
@@ -192,6 +212,16 @@ class VoiceProfileRecord:
         """Every engine's seed in one map (OmniVoice included), in SEED_ENGINES order."""
         seeds = {'omnivoice': self.seed, **self.engine_seeds}
         return {engine: seeds[engine] for engine in SEED_ENGINES if seeds.get(engine) is not None}
+
+
+@dataclass(frozen=True)
+class VoiceBinding:
+    backend: str
+    profile: VoiceProfileRecord | None
+
+
+class VoiceRevisionMismatch(Exception):
+    pass
 
 
 @dataclass
@@ -695,11 +725,13 @@ class InMemoryStore:
         with self.file_lock:
             payload = _json_load(voices_path)
             if isinstance(payload, dict):
-                for key, item in payload.items():
+                profiles = {}
+                revisions_changed = False
+                for item in payload.values():
                     if isinstance(item, dict) and "voice_id" in item:
                         audio_path = voices_audio_dir / f"{item['voice_id']}.wav"
                         audio_bytes = audio_path.read_bytes() if audio_path.exists() else None
-                        self.voice_profiles[item["voice_id"]] = VoiceProfileRecord(
+                        record = VoiceProfileRecord(
                             voice_id=item["voice_id"],
                             name=item["name"],
                             source=item["source"],
@@ -713,6 +745,21 @@ class InMemoryStore:
                             # Profiles saved before per-engine seeds have none.
                             engine_seeds=clean_engine_seeds(item.get("engine_seeds")),
                         )
+                        saved_revision = item.get("revision")
+                        if (
+                            isinstance(saved_revision, str)
+                            and saved_revision
+                            and item.get("revision_material") == record._revision_material
+                        ):
+                            record.revision = saved_revision
+                        else:
+                            item["revision"] = record.revision
+                            item["revision_material"] = record._revision_material
+                            revisions_changed = True
+                        profiles[record.voice_id] = record
+                if revisions_changed:
+                    _json_dump(voices_path, payload)
+                self.voice_profiles = profiles
 
     def save_voices(self, data_dir: Path) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -722,12 +769,17 @@ class InMemoryStore:
         with self.file_lock:
             payload = {}
             for record in self.voice_profiles.values():
-                if record.audio_bytes:
-                    audio_path = voices_audio_dir / f"{record.voice_id}.wav"
+                record.refresh_revision()
+                audio_path = voices_audio_dir / f"{record.voice_id}.wav"
+                if record.audio_bytes is not None:
                     audio_path.write_bytes(record.audio_bytes)
+                else:
+                    audio_path.unlink(missing_ok=True)
                 payload[record.voice_id] = {
                     "voice_id": record.voice_id,
                     "name": record.name,
+                    "revision": record.revision,
+                    "revision_material": record._revision_material,
                     "source": record.source,
                     "created_at": record.created_at.isoformat(),
                     "content_type": record.content_type,

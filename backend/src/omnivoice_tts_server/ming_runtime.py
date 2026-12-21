@@ -502,7 +502,18 @@ class MingSynthesizer:
         self._sync_voice_cache(engine)
         raw = profile.audio_bytes or b''
         key = '|'.join([self.engine_id, self.model_id, profile.voice_id, hashlib.sha1(raw).hexdigest(), ref_text])
-        return self._voice_prompt(engine, key, raw, ref_text, profile.voice_id)
+        current = getattr(self.store, 'voice_profiles', {}).get(profile.voice_id)
+        is_current = current is not None and current.revision == profile.revision
+        prompt = self._voice_prompt(engine, key, raw, ref_text, profile.voice_id if is_current else None)
+        if not is_current:
+            # A deleted or replaced revision must not stay in the engine cache; Audio8 writes the codes to disk.
+            try:
+                engine.drop_voice(key)
+            except Exception:  # noqa: BLE001
+                pass
+            with self._voice_lock:
+                self._voice_keys.discard(key)
+        return prompt
 
     def _prompt_for(self, engine: Any, request: Any) -> Any:
         """The engine voice prompt of a request, or None for plain (uncloned) synthesis."""

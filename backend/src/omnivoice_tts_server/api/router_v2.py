@@ -607,6 +607,10 @@ def _resolve_speech_voice(request: Request, payload: SpeechRequest) -> tuple[str
         if voice is None:
             raise VoiceRevisionMismatch
         state = request.app.state
+        switcher = switcher_for(state.store)
+        if switcher is not None and switcher.switching:
+            # A running engine switch leaves backend and synthesizer inconsistent: refuse the check, not guess.
+            raise VoiceRevisionMismatch
         backend = state.settings.runtime_backend
         if profile is not None and not uses_voice_profiles(backend, getattr(state, 'synthesizer', None)):
             raise VoiceRevisionMismatch

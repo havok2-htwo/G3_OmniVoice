@@ -1656,7 +1656,10 @@ class OmniVoiceSynthesizer:
                 prompt = prompt[0]
         else:
             prompt = {'ref_audio': audio, 'ref_text': ref_text}
-        self.store.prompt_cache[key] = prompt
+        current = self.store.voice_profiles.get(profile.voice_id)
+        if current is not None and current.revision == profile.revision:
+            # A snapshot rendered after a delete or replacement must not revive its stale prompt in the cache.
+            self.store.prompt_cache[key] = prompt
         return prompt
 
     def _prompt_cache_prefix(self) -> str:

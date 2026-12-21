@@ -221,7 +221,8 @@ class VoiceBinding:
 
 
 class VoiceRevisionMismatch(Exception):
-    pass
+    def __init__(self, message: str = 'voice_revision_mismatch') -> None:
+        super().__init__(message)
 
 
 @dataclass

@@ -19,7 +19,7 @@ import httpx
 
 from ..config import Settings
 from ..domain.models import JobStatus, SpeechRequest, TaskType
-from ..domain.state import InMemoryStore, VoiceBinding, utcnow
+from ..domain.state import InMemoryStore, VoiceBinding, VoiceRevisionMismatch, utcnow
 from ..runtime_v2 import (
     LANGUAGE_LABEL_TO_CODE,
     OMNIVOICE_AUTO_ALIAS,
@@ -444,6 +444,9 @@ class FinetuneService:
             wer = WerBenchmarkService._wer(target.sentence, transcript, req.tolerance_letters_per_word)
             accepted = wer['wer'] <= req.wer_threshold
             return {'accepted': accepted, 'audio': audio, 'wer': wer['wer'], 'transcript': transcript, 'seed': seed}
+        except VoiceRevisionMismatch:
+            # The binding is invalid for the whole run (an engine switch): every further attempt fails the same way.
+            raise
         except Exception as exc:  # noqa: BLE001 - a single failed attempt should not kill the run
             logger.debug('attempt failed (%s / seed %s): %s', target.voice_label, seed, exc)
             return {'accepted': False, 'audio': None, 'wer': None, 'transcript': None, 'seed': seed, 'error': str(exc)}

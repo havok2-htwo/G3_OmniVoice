@@ -265,8 +265,9 @@ class JobRecord:
     # text that was actually split and spoken. request.input always stays the raw input.
     text_optimization: dict[str, Any] | None = None
     spoken_text: str | None = None
-    # True when the client sent no seed, so request.seed is the voice profile's seed for the engine of the submit
-    # (or None): an engine switch that holds the job resolves it again for the new engine (EngineSwitcher._requeue).
+    # True when the client sent no seed, so request.seed is the voice profile's seed for the engine of the submit,
+    # else the client's default_seed (or None): an engine switch that holds the job resolves it again for the new
+    # engine (EngineSwitcher._requeue).
     seed_from_profile: bool = False
 
     def preview(self, length: int = 80) -> str:

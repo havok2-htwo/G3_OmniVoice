@@ -143,6 +143,9 @@ class SpeechRequest(BaseModel):
     ref_text: str | None = None
     x_vector_only_mode: bool = False
     seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
+    # The client's fallback seed: used only when the request sends no `seed` and the voice has no seed of its own
+    # for the active engine (Genesis3's "Standard-Seed"; owner 21.12.2026: the voice's seed comes first).
+    default_seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Spoken-text optimization (dates, numbers, units, URLs, Markdown -> words) for de/en/uk.
     # None = admin default (text_optimization_default) for public requests, 'off' otherwise.

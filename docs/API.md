@@ -790,6 +790,8 @@ Uploaded samples are normalized to 24 kHz WAV and persisted under `data/voices`.
 `engine` is `omnivoice` (default when omitted), `ming`, one of the four `audio8_*` engines or `phonon` (anything else is `400`); `seed: null` clears
 that engine's seed. A request or WER run without a seed uses the seed of the engine active at that moment; a queued job held through
 an engine switch gets the new engine's seed.
+A speech request may also send `default_seed` (`0..2147483647`): the client's fallback, used only when the request sends no `seed`
+and the voice has no seed for the active engine (order: `seed` → the voice's seed → `default_seed` → random). Older servers ignore it.
 Responses carry `seed` (the OmniVoice seed, as before) and `engine_seeds` with every engine's seed, e.g.
 `{"omnivoice": 9301, "ming": 41}`.
 

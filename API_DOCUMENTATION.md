@@ -1741,6 +1741,10 @@ Behavior:
 - seeds are per engine: a request without a seed (and a WER run without a seed) uses the voice's seed for the
   engine that is active at that moment, read live after an engine switch (`mock` uses the OmniVoice seed); a
   queued job held through an engine switch gets the new engine's seed (a seed the client sent stays)
+- a speech request may send `default_seed` (`0..2147483647`, else `422`): the client's fallback seed, used only when
+  the request sends no `seed` and the voice has no seed for the active engine, so the order is `seed` → the voice's
+  seed → `default_seed` → random; an engine switch resolves it again like a voice seed. Genesis3 sends its
+  "Standard-Seed" setting here and only a seed typed into a workflow node as `seed` (owner 21.12.2026)
 - `seed` in the response is the OmniVoice seed (unchanged for older clients); `engine_seeds` lists every engine's
   seed, OmniVoice included, e.g. `{"omnivoice": 9301, "ming": 41}`; `GET /api/admin/voices` returns both fields
 - Phonon does not use voice profiles, so a Phonon seed is stored but only applies once Phonon clones from profiles

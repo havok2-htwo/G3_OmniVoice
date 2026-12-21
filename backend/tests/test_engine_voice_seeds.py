@@ -387,3 +387,44 @@ def test_requeue_resolves_a_profile_seed_for_the_new_engine(tmp_path) -> None:
     settings.runtime_backend = 'omnivoice'
     queue.reapply_voice_seed(from_profile)
     assert from_profile.request.seed == 9305
+
+
+# --- the client's default_seed (owner 21.12.2026: the voice's seed comes first) -----------------------------------
+
+
+@pytest.mark.parametrize(('backend', 'expected'), [('omnivoice', 9305), ('ming', 77), ('phonon', 4242)])
+def test_default_seed_applies_only_when_the_voice_has_none_for_the_engine(tmp_path, backend, expected) -> None:
+    queue, _ = _queue(tmp_path, _voice(9305, ming=77), backend)
+    job = asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', default_seed=4242)))
+    assert (job.request.seed, job.seed_from_profile) == (expected, True)
+
+
+def test_a_sent_seed_beats_the_voice_and_the_default_seed(tmp_path) -> None:
+    queue, _ = _queue(tmp_path, _voice(9305), 'omnivoice')
+    job = asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', seed=5, default_seed=4242)))
+    assert (job.request.seed, job.seed_from_profile) == (5, False)
+
+
+def test_without_any_seed_the_request_stays_random(tmp_path) -> None:
+    # Gegenprobe: no seed, no voice seed, no default_seed -> nothing is pinned.
+    queue, _ = _queue(tmp_path, _voice(None), 'omnivoice')
+    assert asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.'))).request.seed is None
+
+
+def test_requeue_falls_back_to_the_default_seed_on_an_engine_without_a_voice_seed(tmp_path) -> None:
+    queue, settings = _queue(tmp_path, _voice(9305), 'omnivoice')
+    job = asyncio.run(queue.submit(SpeechRequest(input='Erster Satz.', default_seed=4242)))
+    assert job.request.seed == 9305
+    settings.runtime_backend = 'phonon'
+    queue.reapply_voice_seed(job)
+    assert job.request.seed == 4242
+    settings.runtime_backend = 'omnivoice'
+    queue.reapply_voice_seed(job)
+    assert job.request.seed == 9305
+
+
+def test_default_seed_is_range_checked() -> None:
+    with pytest.raises(ValueError):
+        SpeechRequest(input='x', default_seed=-1)
+    with pytest.raises(ValueError):
+        SpeechRequest(input='x', default_seed=2_147_483_648)

@@ -1727,10 +1727,13 @@ class QueueService:
     def _apply_voice_seed(self, request: SpeechRequest) -> None:
         # A voice profile may carry its benchmarked seed; it applies only when the request sends no seed. Seeds
         # are per engine: the active one (read live, a switch rewrites settings.runtime_backend) picks the seed.
+        # The client's default_seed comes last: only when neither the request nor the voice has a seed.
         if request.seed is not None:
             return
         profile = self._voice_profile_for_request(request)
         seed = profile.seed_for_engine(self.settings.runtime_backend) if profile is not None else None
+        if seed is None:
+            seed = request.default_seed
         if seed is not None:
             request.seed = int(seed)
 

@@ -4,6 +4,15 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - `default_seed`: the client's fallback seed after the voice's own seed
+
+- Speech requests accept `default_seed` (`0..2147483647`). It applies only when the request sends no `seed` and the
+  voice has no seed for the active engine: `seed` → the voice's seed → `default_seed` → random. A job held through an
+  engine switch resolves it again, like a voice seed. Clients that do not send it see no change.
+- Why: Genesis3 sent its global "Standard-Seed" as `seed`, which hid every voice's own seed. Owner 21.12.2026: the
+  voice's seed comes first in the Standalone and on the server; only a seed typed into a workflow node beats it.
+  Genesis3 now sends the setting as `default_seed`.
+
 ### Added - table and code speech (`table_speech`), Genesis3 main cf935b642
 
 - Genesis3's "Tabellen & Code vorlesen" (`ttsTableSpeech`) was left out when the normalizer was ported and is now a

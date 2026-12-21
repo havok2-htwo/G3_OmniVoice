@@ -19,7 +19,7 @@ import httpx
 
 from ..config import Settings
 from ..domain.models import JobStatus, SpeechRequest, TaskType
-from ..domain.state import InMemoryStore, utcnow
+from ..domain.state import InMemoryStore, VoiceBinding, utcnow
 from ..runtime_v2 import (
     LANGUAGE_LABEL_TO_CODE,
     OMNIVOICE_AUTO_ALIAS,
@@ -56,10 +56,10 @@ def _stable_seed(*parts: str) -> int:
 
 class _Target:
     __slots__ = ('voice_label', 'mode', 'voice_id', 'ref_text', 'model', 'task_type', 'sample_bytes',
-                 'domain_id', 'sentence', 'language_id', 'attempts')
+                 'domain_id', 'sentence', 'language_id', 'voice_binding', 'attempts')
 
     def __init__(self, *, voice_label, mode, voice_id, ref_text, model, task_type, sample_bytes,
-                 domain_id, sentence, language_id):
+                 domain_id, sentence, language_id, voice_binding):
         self.voice_label = voice_label
         self.mode = mode
         self.voice_id = voice_id
@@ -70,6 +70,7 @@ class _Target:
         self.domain_id = domain_id
         self.sentence = sentence
         self.language_id = language_id
+        self.voice_binding = voice_binding
         self.attempts = 0
 
     def seed_for(self, base_seed: int, attempt: int) -> int:
@@ -277,7 +278,7 @@ class FinetuneService:
 
     # --- Data generation run ----------------------------------------------
 
-    def _build_targets(self, req: DatagenStartRequest) -> list[_Target]:
+    def _build_targets(self, req: DatagenStartRequest, voice_bindings: dict[str, VoiceBinding] | None) -> list[_Target]:
         data_dir = self.settings.data_dir
         # Collect sentences per selected domain.
         sentence_items: list[tuple[str, str]] = []  # (domain_id, sentence)
@@ -298,7 +299,8 @@ class FinetuneService:
         modes = ['clone', 'auto'] if req.voice_mode == 'both' else [req.voice_mode]
         if 'clone' in modes:
             for voice_id in req.voice_ids:
-                profile = self.store.voice_profiles.get(voice_id)
+                binding = voice_bindings[voice_id] if voice_bindings is not None else None
+                profile = binding.profile if binding is not None else self.store.voice_profiles.get(voice_id)
                 if profile is None:
                     continue
                 voice_specs.append({
@@ -309,6 +311,7 @@ class FinetuneService:
                     'model': OMNIVOICE_BASE_ALIAS,
                     'task_type': TaskType.base,
                     'sample_bytes': profile.audio_bytes,
+                    'voice_binding': binding,
                 })
         if 'auto' in modes:
             voice_specs.append({
@@ -319,6 +322,7 @@ class FinetuneService:
                 'model': OMNIVOICE_AUTO_ALIAS,
                 'task_type': TaskType.custom_voice,
                 'sample_bytes': None,
+                'voice_binding': None,
             })
 
         targets: list[_Target] = []
@@ -328,15 +332,17 @@ class FinetuneService:
                     voice_label=spec['label'], mode=spec['mode'], voice_id=spec['voice_id'],
                     ref_text=spec['ref_text'], model=spec['model'], task_type=spec['task_type'],
                     sample_bytes=spec['sample_bytes'], domain_id=domain_id, sentence=sentence,
-                    language_id=language_id,
+                    language_id=language_id, voice_binding=spec['voice_binding'],
                 ))
         return targets
 
-    async def start_datagen(self, req: DatagenStartRequest) -> DatagenRunResponse:
+    async def start_datagen(
+        self, req: DatagenStartRequest, *, voice_bindings: dict[str, VoiceBinding] | None = None,
+    ) -> DatagenRunResponse:
         from ..domain.state import new_id
 
         run_id = new_id('ftgen')
-        targets = self._build_targets(req)
+        targets = self._build_targets(req, voice_bindings)
         if not targets:
             raise ValueError('No sentences to generate. Select domains with stored sentences and at least one voice.')
 
@@ -454,6 +460,7 @@ class FinetuneService:
             response_format='wav',
             seed=seed,
         )
+        request._voice_binding = target.voice_binding
         job = await self.queue_service.submit(request, owner_scope='finetune')
         finished = await asyncio.wait_for(
             self.queue_service.wait_for_completion(job.job_id),

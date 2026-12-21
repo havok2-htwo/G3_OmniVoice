@@ -54,6 +54,7 @@ from ..engines import (
     stage_switch_values,
     switcher_for,
     tuned_values,
+    uses_voice_profiles,
 )
 from ..domain.models import (
     CapabilityModel,
@@ -595,8 +596,7 @@ def _built_in_voice_revision(backend: str, name: str) -> str:
     return f'built-in:{backend}:{name}'
 
 
-def _coerce_openai_speech_request(request: Request, payload: OpenAISpeechRequest) -> OpenAISpeechRequest:
-    settings = request.app.state.settings
+def _resolve_speech_voice(request: Request, payload: SpeechRequest) -> tuple[str | None, VoiceProfileRecord | None]:
     try:
         voice, profile = _resolve_openai_voice(request, payload.voice)
     except HTTPException as exc:
@@ -606,7 +606,10 @@ def _coerce_openai_speech_request(request: Request, payload: OpenAISpeechRequest
     if payload.expected_revision is not None:
         if voice is None:
             raise VoiceRevisionMismatch
-        backend = settings.runtime_backend
+        state = request.app.state
+        backend = state.settings.runtime_backend
+        if profile is not None and not uses_voice_profiles(backend, getattr(state, 'synthesizer', None)):
+            raise VoiceRevisionMismatch
         revision = profile.revision if profile is not None else _built_in_voice_revision(backend, voice)
         if payload.expected_revision != revision:
             raise VoiceRevisionMismatch
@@ -615,6 +618,19 @@ def _coerce_openai_speech_request(request: Request, payload: OpenAISpeechRequest
         if snapshot is not None:
             snapshot.engine_seeds = dict(snapshot.engine_seeds)
         payload._voice_binding = VoiceBinding(backend, snapshot)
+    return voice, profile
+
+
+def _bind_voice_revision(request: Request, payload: SpeechRequest) -> SpeechRequest:
+    if payload.expected_revision is None:
+        return payload
+    voice, _ = _resolve_speech_voice(request, payload)
+    return payload.model_copy(update={'voice': voice})
+
+
+def _coerce_openai_speech_request(request: Request, payload: OpenAISpeechRequest) -> OpenAISpeechRequest:
+    voice, profile = _resolve_speech_voice(request, payload)
+    settings = request.app.state.settings
     model = _resolve_openai_model(request, payload.model)
     update: dict[str, Any] = {'model': model, 'voice': voice}
     if profile is not None:
@@ -1824,10 +1840,13 @@ async def admin_delete_job(request: Request, job_id: str) -> dict[str, bool]:
 async def admin_create_benchmark(request: Request, payload: BenchmarkRunCreateRequest) -> BenchmarkRunResponse:
     service: BenchmarkService = request.app.state.benchmark_service
     settings = request.app.state.settings
+    bound_requests = [_bind_voice_revision(request, case.request) for case in payload.cases]
     # Benchmarks run on loaded models only (an unloaded one is a 404, never loaded for the run).
-    payload = payload.model_copy(
-        update={'cases': [case.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, case.request))}) for case in payload.cases]}
-    )
+    cases = [
+        case.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, speech))})
+        for case, speech in zip(payload.cases, bound_requests)
+    ]
+    payload = payload.model_copy(update={'cases': cases})
     return await service.create_run(payload)
 
 
@@ -1846,9 +1865,10 @@ async def admin_list_benchmarks(request: Request) -> list[BenchmarkRunResponse]:
 async def admin_create_wer_benchmark(request: Request, payload: WerBenchmarkCreateRequest) -> WerBenchmarkRunResponse:
     service: WerBenchmarkService = request.app.state.wer_benchmark_service
     settings = request.app.state.settings
-    payload = payload.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, payload.request))})
+    speech = _bind_voice_revision(request, payload.request)
+    payload = payload.model_copy(update={'request': map_speech_request(settings, _loaded_request(settings, speech))})
     voice = (payload.request.voice or '').strip()
-    if voice:
+    if voice and speech.expected_revision is None:
         store = request.app.state.store
         known = {p.voice_id.casefold() for p in store.voice_profiles.values()}
         known |= {p.name.casefold() for p in store.voice_profiles.values() if p.name}
@@ -2164,6 +2184,7 @@ async def public_capabilities_alias(request: Request, _: str | None = Depends(au
 @router.post('/api/v1/synthesize', response_model=SynthesisResultResponse)
 async def synthesize(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> SynthesisResultResponse:
     queue: QueueService = request.app.state.queue_service
+    payload = _bind_voice_revision(request, payload)
     job = await _submit_or_429(queue, payload.model_copy(update={'stream': False}), owner_scope='public', api_key_id=api_key_id)
     finished = await queue.wait_for_completion(job.job_id)
     if finished.status == JobStatus.cancelled:
@@ -2451,6 +2472,7 @@ async def _ndjson_opus_events(request: Request, queue: QueueService, job: Any, s
 @router.post('/api/v1/synthesize/stream')
 async def synthesize_stream(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> StreamingResponse:
     queue: QueueService = request.app.state.queue_service
+    payload = _bind_voice_revision(request, payload)
     session = await _open_opus_session(request, payload)
     if session is not None:
         job = await _submit_stream_job(
@@ -2563,6 +2585,7 @@ async def speech(request: Request, payload: OpenAISpeechRequest, api_key_id: str
 @router.post('/v1/jobs', response_model=SpeechJobCreateResponse)
 async def create_job(request: Request, payload: SpeechRequest, api_key_id: str | None = Depends(authorize_api_key)) -> SpeechJobCreateResponse:
     queue: QueueService = request.app.state.queue_service
+    payload = _bind_voice_revision(request, payload)
     # The job runs after this response: GET /v1/load counts it for this sender until it ends.
     job = await _submit_or_429(
         queue, payload, owner_scope='public', api_key_id=api_key_id, load_client=client_id_for_request(request)
@@ -2625,11 +2648,32 @@ async def finetune_generate_sentences(request: Request, domain_id: str, payload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Domain not found') from exc
 
 
+def _datagen_voice_bindings(request: Request, payload: DatagenStartRequest) -> dict[str, VoiceBinding] | None:
+    revisions = payload.expected_revision
+    if revisions is None:
+        return None
+    voice_ids = set(payload.voice_ids)
+    if isinstance(revisions, str) and len(voice_ids) == 1:
+        revisions = {next(iter(voice_ids)): revisions}
+    if payload.voice_mode == 'auto' or not voice_ids or not isinstance(revisions, dict) or revisions.keys() != voice_ids:
+        raise VoiceRevisionMismatch
+    bindings: dict[str, VoiceBinding] = {}
+    for voice_id in payload.voice_ids:
+        speech = SpeechRequest(voice=voice_id, expected_revision=revisions[voice_id])
+        voice, profile = _resolve_speech_voice(request, speech)
+        binding = speech._voice_binding
+        if voice != voice_id or profile is None or binding is None:
+            raise VoiceRevisionMismatch
+        bindings[voice_id] = binding
+    return bindings
+
+
 @finetune.post('/generate', response_model=DatagenRunResponse)
 async def finetune_start_generate(request: Request, payload: DatagenStartRequest) -> DatagenRunResponse:
     _require_finetune_engine(request)
+    bindings = _datagen_voice_bindings(request, payload)
     try:
-        return await _finetune(request).start_datagen(payload)
+        return await _finetune(request).start_datagen(payload, voice_bindings=bindings)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

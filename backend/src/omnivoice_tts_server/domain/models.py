@@ -133,12 +133,13 @@ class TaskType(str, Enum):
 
 
 class SpeechRequest(BaseModel):
-    # Set by the speech endpoint after checking the catalog, and kept by model_copy.
+    # Set after checking the voice catalog, and kept by model_copy.
     _voice_binding: VoiceBinding | None = PrivateAttr(default=None)
 
     input: str | None = None
     model: str | None = None
     voice: str | None = None
+    expected_revision: str | None = None
     task_type: TaskType | None = None
     language: str | None = None
     instructions: str | None = None
@@ -244,7 +245,7 @@ class TextOptimizationInfo(BaseModel):
 
 
 class OpenAISpeechRequest(SpeechRequest):
-    expected_revision: str | None = None
+    """Request schema for the OpenAI-compatible speech endpoint."""
 
 
 class TextOptimizeRequest(BaseModel):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 
 import pytest
@@ -9,7 +10,8 @@ from omnivoice_tts_server.api import router_v2
 from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord, utcnow
 from omnivoice_tts_server.ming_runtime import MingSynthesizer
 from omnivoice_tts_server.runtime_v2 import OmniVoiceSynthesizer
-from test_app import make_client, make_wav_bytes
+from test_app import make_client, make_wav_bytes, wait_for_admin_job_status
+from test_finetune import _create_domain_with_sentences, _wait_run
 
 
 @pytest.fixture
@@ -41,8 +43,19 @@ def _catalog(client):
     return {entry['id']: entry for entry in catalog['data']}
 
 
-@pytest.mark.parametrize(('stream', 'response_format'), [(False, 'wav'), (True, 'pcm'), (True, 'opus')])
-def test_stale_revision_stops_speech_before_work(client, monkeypatch, stream, response_format):
+PUBLIC_SYNTHESIS_REQUESTS = [
+    ('/v1/audio/speech', False, 'wav'),
+    ('/v1/audio/speech', True, 'pcm'),
+    ('/v1/audio/speech', True, 'opus'),
+    ('/api/v1/synthesize', False, 'wav'),
+    ('/api/v1/synthesize/stream', True, 'pcm'),
+    ('/api/v1/synthesize/stream', True, 'opus'),
+    ('/v1/jobs', False, 'wav'),
+]
+
+
+@pytest.mark.parametrize(('route', 'stream', 'response_format'), PUBLIC_SYNTHESIS_REQUESTS)
+def test_stale_revision_stops_speech_before_work(client, monkeypatch, route, stream, response_format):
     voice_id = _upload(client, 'Erste Stimme')
     original = _catalog(client)
     assert original[voice_id]['source'] == 'custom'
@@ -69,13 +82,15 @@ def test_stale_revision_stops_speech_before_work(client, monkeypatch, stream, re
         'expected_revision': old_revision,
     }
     for requested in (voice_id, 'deleted-voice'):
-        response = client.post('/v1/audio/speech', json={**body, 'voice': requested})
+        response = client.post(route, json={**body, 'voice': requested})
         assert response.status_code == 409
         assert response.json() == {'error': 'voice_revision_mismatch'}
 
 
-@pytest.mark.parametrize('stream', [False, True])
-def test_approved_request_keeps_its_prompt_during_reassignment(client, monkeypatch, stream):
+@pytest.mark.parametrize(('route', 'stream', 'response_format'), PUBLIC_SYNTHESIS_REQUESTS)
+def test_approved_request_keeps_its_prompt_during_reassignment(client, monkeypatch, route, stream, response_format):
+    if response_format == 'opus' and not router_v2.opus_stream_available():
+        pytest.skip('libopus is unavailable')
     voice_id = _upload(client, 'Erste Stimme')
     revision = _catalog(client)[voice_id]['revision']
     state = client.app.state
@@ -109,14 +124,35 @@ def test_approved_request_keeps_its_prompt_during_reassignment(client, monkeypat
         return await mock_render(items)
 
     monkeypatch.setattr(state.synthesizer, 'render_batch', observe_render)
-    body = {'input': 'Hallo.', 'voice': voice_id, 'stream': stream, 'response_format': 'pcm' if stream else 'wav'}
+    body = {
+        'input': 'Hallo.',
+        'voice': voice_id,
+        'model': 'k2-fsa/OmniVoice-Base',
+        'stream': stream,
+        'response_format': response_format,
+    }
     for fields, profile in (
         ({'expected_revision': revision}, original),
         ({'expected_revision': replacement.revision}, replacement),
         ({}, replacement),
     ):
-        response = client.post('/v1/audio/speech', json={**body, **fields})
+        response = client.post(route, json={**body, **fields})
         assert response.status_code == 200, response.content
+        if route == '/v1/jobs':
+            job_id = response.json()['job_id']
+            wait_for_admin_job_status(client, job_id, {'completed'})
+            response = client.get(f'/v1/jobs/{job_id}/audio')
+            assert response.status_code == 200, response.content
+        elif route == '/api/v1/synthesize':
+            assert response.json()['status'] == 'completed'
+        elif route == '/api/v1/synthesize/stream':
+            events = [json.loads(line) for line in response.iter_lines()]
+            assert events[0]['type'] == 'start'
+            assert events[-1]['type'] == 'done'
+            audio_field = 'ogg_opus_b64' if response_format == 'opus' else 'pcm16_b64'
+            assert any(event.get(audio_field) for event in events)
+        elif response_format == 'opus':
+            assert response.content.startswith(b'OggS')
         assert response.content
         assert seen.pop() == (profile.audio_bytes, profile.ref_text)
         assert not seen
@@ -129,6 +165,106 @@ def test_builtin_accepts_revision_from_catalog(client):
         json={'input': 'Hallo.', 'voice': voice['id'], 'expected_revision': voice['revision']},
     )
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize('wer', [False, True])
+def test_admin_benchmarks_check_revision_before_creating_run(client, monkeypatch, wer):
+    voice_id = _upload(client, 'Benchmarkstimme')
+    revision = _catalog(client)[voice_id]['revision']
+    state = client.app.state
+    original = state.store.voice_profiles[voice_id]
+    original.seed = 123
+    observations = []
+    render_batch = state.synthesizer.render_batch
+
+    async def observe_render(items):
+        for item in items:
+            binding = item.request._voice_binding
+            observations.append((binding.profile.revision if binding else None, item.request.seed))
+        return await render_batch(items)
+
+    monkeypatch.setattr(state.synthesizer, 'render_batch', observe_render)
+    if wer:
+        create_run = state.wer_benchmark_service.create_run
+
+        async def change_seed_before_run(payload):
+            original.seed = 456
+            return await create_run(payload)
+
+        monkeypatch.setattr(state.wer_benchmark_service, 'create_run', change_seed_before_run)
+
+    route = '/api/admin/wer-benchmarks/runs' if wer else '/api/admin/benchmarks/runs'
+    request = {'voice': voice_id, 'model': 'k2-fsa/OmniVoice-Base'}
+    for fields, expected in (({'expected_revision': 'stale'}, 409), ({'expected_revision': revision}, 200), ({}, 200)):
+        speech = {**request, **fields}
+        if wer:
+            body = {'request': speech, 'count': 1, 'vllm_base_url': 'mock', 'whisper_base_url': 'mock'}
+        else:
+            body = {
+                'mode': 'iterations', 'iterations': 1, 'warmup_iterations': 0, 'text': 'Hallo.',
+                'cases': [{'label': 'valid', 'request': {**request, 'expected_revision': revision}},
+                          {'label': 'check', 'request': speech}],
+            }
+        response = client.post(route, json=body)
+        assert response.status_code == expected, response.content
+        if expected == 409:
+            assert response.json() == {'error': 'voice_revision_mismatch'}
+            assert client.get(route).json() == []
+            assert not state.store.jobs and not observations
+            continue
+        run_id = response.json()['run_id']
+        for _ in range(100):
+            run = next(run for run in client.get(route).json() if run['run_id'] == run_id)
+            if run['status'] != 'running':
+                break
+            time.sleep(0.02)
+        assert run['status'] == 'completed', run
+        if wer:
+            assert run['summary']['success_count'] == 1
+            assert observations == ([(revision, 123)] if fields else [(None, 456)])
+        else:
+            assert all(case['success_count'] == 1 for case in run['cases'])
+            assert observations.count((revision, 123)) == (2 if fields else 1)
+            assert observations.count((None, 123)) == (0 if fields else 1)
+        observations.clear()
+
+
+def test_finetune_checks_all_clone_revisions_before_creating_run(client, monkeypatch):
+    state = client.app.state
+    voices = [_upload(client, name) for name in ('Erste Stimme', 'Zweite Stimme')]
+    domain_id = _create_domain_with_sentences(client, 'Revisionen', 1)
+    assert domain_id
+    catalog = _catalog(client)
+    revisions = {voice: catalog[voice]['revision'] for voice in voices}
+    body = {'domain_ids': [domain_id], 'voice_ids': voices, 'voice_mode': 'clone', 'max_attempts': 1}
+    route = '/api/admin/finetune/generate'
+    for invalid in ({**revisions, voices[1]: 'stale'}, {voices[0]: revisions[voices[0]]}):
+        response = client.post(route, json={**body, 'expected_revision': invalid})
+        assert response.status_code == 409
+        assert response.json() == {'error': 'voice_revision_mismatch'}
+        assert not state.store.jobs
+        assert client.get(route + '/status').status_code == 404
+
+    observations = []
+    optimize = state.queue_service._optimize_spoken_text
+    originals = {voice: state.store.voice_profiles[voice] for voice in voices}
+
+    async def reassign(request, text, owner_scope):
+        if request._voice_binding:
+            original = originals[request.voice]
+            state.store.voice_profiles[request.voice] = replace(original, ref_text='Neue Referenz.')
+            assert request._voice_binding.profile.ref_text == original.ref_text
+            observations.append(request._voice_binding.profile.revision)
+        return await optimize(request, text, owner_scope)
+
+    monkeypatch.setattr(state.queue_service, '_optimize_spoken_text', reassign)
+    for fields in ({'expected_revision': revisions}, {}):
+        response = client.post(route, json={**body, **fields})
+        assert response.status_code == 200, response.content
+        run = _wait_run(client, response.json()['run_id'])
+        assert run['status'] == 'completed' and run['accepted'] == 2, run
+        assert sorted(observations) == (sorted(revisions.values()) if fields else [])
+        observations.clear()
 
 
 def test_revision_migration_restart_and_material_change(tmp_path):

@@ -2526,7 +2526,8 @@ class WerBenchmarkService:
     async def create_run(self, payload: WerBenchmarkCreateRequest) -> WerBenchmarkRunResponse:
         run_id = f'wer_{uuid.uuid4().hex[:10]}'
         seed_values = self._seed_values(payload)
-        resolved_profile = self._voice_profile(payload.request.voice)
+        binding = payload.request._voice_binding
+        resolved_profile = binding.profile if binding is not None else self._voice_profile(payload.request.voice)
         run: dict[str, Any] = {
             'run_id': run_id,
             'name': payload.name,
@@ -2614,12 +2615,10 @@ class WerBenchmarkService:
         transcription_concurrency = max(1, int(payload.transcription_concurrency))
 
         for requested_seed in seed_values:
-            # No seed in the benchmark means the voice's saved best seed, the same seed a request without one gets.
-            seed = (
-                requested_seed
-                if requested_seed is not None
-                else self.best_seed_for_voice(run.get('resolved_voice') or payload.request.voice)
-            )
+            # For a bound voice the queue applies the seed from its snapshot.
+            seed = requested_seed
+            if seed is None and payload.request._voice_binding is None:
+                seed = self.best_seed_for_voice(run.get('resolved_voice') or payload.request.voice)
             syntheses: list[dict[str, Any]] = []
 
             # Keep TTS batching honest: submit a whole wave together, wait for that wave's audio,

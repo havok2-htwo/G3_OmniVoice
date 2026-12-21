@@ -78,6 +78,8 @@ class DatagenStartRequest(BaseModel):
     # Who says it
     voice_mode: str = Field(default='clone', pattern='^(clone|auto|both)$')
     voice_ids: list[str] = Field(default_factory=list)  # required when mode includes clone
+    # A single revision for one clone voice, or a revision keyed by each selected clone voice ID.
+    expected_revision: str | dict[str, str] | None = None
 
     # Quality gate
     wer_threshold: float = Field(default=0.0, ge=0.0, le=1.0)

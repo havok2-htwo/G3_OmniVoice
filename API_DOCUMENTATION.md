@@ -249,6 +249,10 @@ Notes:
 - `model` defaults to the active runtime model.
 - `task_type` is inferred from the selected model when omitted.
 - `voice` is a saved custom voice id for `Base` clone requests.
+- `seed` and `default_seed` are optional integers from `0` to `2147483647`. The server tries `seed`, the voice's
+  seed for the active engine, then `default_seed`. With all three absent, OmniVoice samples without a fixed seed,
+  Phonon uses its own default, and Ming and all four Audio8 variants use seed `0`. Mock resolves the OmniVoice
+  profile seed and generates the same test tone regardless of seed.
 - `language` is an optional synthesis hint. `Auto` (the default) and any unrecognized value let OmniVoice auto-detect the language from the text. The curated UI labels (`Deutsch`, `English`, `Français`, …) are mapped to OmniVoice language codes (`de`, `en`, `fr`, …) before generation; specifying the language can slightly improve pronunciation/quality. The label list is served by `GET /api/v1/languages` and surfaced as a dropdown in both the Demo and Admin Quick Synthesis UIs.
 - `instructions` is used by `VoiceDesign`; invalid instruction terms are rejected.
   On Ming it is the free-form delivery instruction (see "Delivery controls (Ming)").
@@ -1740,14 +1744,16 @@ Behavior:
 
 - seeds are per engine: a request without a seed (and a WER run without a seed) uses the voice's seed for the
   engine that is active at that moment, read live after an engine switch (`mock` uses the OmniVoice seed); a
-  queued job held through an engine switch gets the new engine's seed (a seed the client sent stays)
-- a speech request may send `default_seed` (`0..2147483647`, else `422`): the client's fallback seed, used only when
-  the request sends no `seed` and the voice has no seed for the active engine, so the order is `seed` → the voice's
-  seed → `default_seed` → random; an engine switch resolves it again like a voice seed. Genesis3 sends its
-  "Standard-Seed" setting here and only a seed typed into a workflow node as `seed` (owner 21.12.2026)
+  queued job held through an engine switch resolves the voice seed and `default_seed` again for the new engine.
+  An explicit `seed` stays in effect.
+- a speech request may send `default_seed` (`0..2147483647`, else `422`). See [Speech Request Shape](#speech-request-shape)
+  for the full seed order and engine defaults. Genesis3 sends its "Standard-Seed" as `default_seed`. A seed typed into
+  a workflow node goes in `seed` and takes precedence over the voice's seed (owner 21.12.2026).
 - `seed` in the response is the OmniVoice seed (unchanged for older clients); `engine_seeds` lists every engine's
   seed, OmniVoice included, e.g. `{"omnivoice": 9301, "ming": 41}`; `GET /api/admin/voices` returns both fields
-- Phonon does not use voice profiles, so a Phonon seed is stored but only applies once Phonon clones from profiles
+- A profile's `engine_seeds["phonon"]` can be stored while a profile-capable engine is active. The server hides
+  saved profiles while Phonon is active, including before requeueing jobs during a switch. Phonon accepts `seed`
+  and falls back to `default_seed` for its built-in voices.
 - shipped presets may carry `engine_seeds` in `voice_presets/presets.json`; each engine's value is filled once into
   an existing preset voice that has no seed for that engine (operator values are never overwritten, cleared ones stay
   cleared, and a later shipped value for an engine that was already filled is not applied)
@@ -1892,7 +1898,9 @@ Behavior:
 - WER runs, generated source text, transcripts, and sentence cache are in-memory only
 - a run records the engine it runs on (`engine` in the response, the active engine at its start) and the voice
   profile it renders with (`resolved_voice`: its `voice`, else the default voice at its start, `null` without a
-  profile); without a seed it uses that voice's best seed for that engine
+  profile); without a benchmark seed it tries that voice's best seed for the engine. WER results and the seed
+  leaderboard report the seed resolved on the synthesis job (including `default_seed` when used). `null` on a
+  completed synthesis means the engine handled its own fallback.
 - an engine switch while the run still renders stops it with status `failed` and an `error_message` naming both
   engines, so one leaderboard never mixes two engines' results (the TTS wave that saw the switch is dropped); a
   switch during the Whisper pass after the last TTS wave does not stop it

@@ -86,6 +86,11 @@ Useful notes:
 - `model` defaults to the active runtime model.
 - `task_type` is inferred from `model` when omitted.
 - `voice` is a saved custom voice id for `Base` clone requests.
+- `seed` and `default_seed` are optional integers from `0` to `2147483647`; values outside this range return `422`.
+  The server tries `seed`, the voice's seed for the active engine, then `default_seed`. With all three absent,
+  OmniVoice samples without a fixed seed, Phonon uses its own default, and Ming and all four Audio8 variants use
+  seed `0`. Mock resolves the OmniVoice profile seed and generates the same test tone regardless of seed.
+  Older servers ignore `default_seed`.
 - `instructions` is used by `VoiceDesign`; unsupported instruction words are rejected by OmniVoice.
   On Ming it is the free-form delivery instruction (see "Ming delivery controls").
 - `ref_audio` is reserved for direct clone integrations; saved voice profiles are the normal UI/API path.
@@ -788,10 +793,10 @@ Uploaded samples are normalized to 24 kHz WAV and persisted under `data/voices`.
 ```
 
 `engine` is `omnivoice` (default when omitted), `ming`, one of the four `audio8_*` engines or `phonon` (anything else is `400`); `seed: null` clears
-that engine's seed. A request or WER run without a seed uses the seed of the engine active at that moment; a queued job held through
-an engine switch gets the new engine's seed.
-A speech request may also send `default_seed` (`0..2147483647`): the client's fallback, used only when the request sends no `seed`
-and the voice has no seed for the active engine (order: `seed` → the voice's seed → `default_seed` → random). Older servers ignore it.
+that engine's seed. Requests and WER runs use the voice's seed for the active engine when no seed is specified.
+A job held through an engine switch resolves the voice seed and `default_seed` again for the new engine. An explicit
+`seed` stays in effect. See [Speech Request](#speech-request) for the full seed order. The server hides saved profiles
+while Phonon is active. Phonon accepts `seed` and falls back to `default_seed` for its built-in voices.
 Responses carry `seed` (the OmniVoice seed, as before) and `engine_seeds` with every engine's seed, e.g.
 `{"omnivoice": 9301, "ming": 41}`.
 
@@ -887,9 +892,11 @@ Behavior:
   `24,50 €`, `kg` = `Kilogramm`, `am ersten` = `am 1.`. Misread numbers (`899` vs `809`) still count as errors.
 - WER normalization tolerates common German spelling variants, number words vs digits, and joined/split compounds, while still counting real wrong words.
 - The run renders on the active engine and reports it as `engine`, and the voice profile it renders with as
-  `resolved_voice` (its `voice`, else the default voice at its start); without a seed it uses that voice's best
-  seed for that engine. An engine switch while it still renders stops it (`status: "failed"`, `error_message`
-  names both engines), so a leaderboard never mixes engines.
+  `resolved_voice` (its `voice`, else the default voice at its start). Without a benchmark seed it tries that
+  voice's best seed for the engine. Results and the seed leaderboard report the seed resolved on the synthesis job
+  (including `default_seed` when used). `null` on a completed synthesis means the engine handled its own fallback.
+  An engine switch while the run still renders stops it (`status: "failed"`, `error_message` names both engines),
+  so a leaderboard never mixes engines.
 
 Response summary includes:
 

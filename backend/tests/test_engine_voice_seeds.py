@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from omnivoice_tts_server import voice_presets
 from omnivoice_tts_server.config import Settings
-from omnivoice_tts_server.domain.models import SpeechRequest, WerBenchmarkCreateRequest, WerBenchmarkItemResult
+from omnivoice_tts_server.domain.models import JobStatus, SpeechRequest, WerBenchmarkCreateRequest, WerBenchmarkItemResult
 from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord, clean_engine_seeds, seed_engine_key
+from omnivoice_tts_server.engines import MING_BASE_ALIAS, EngineSwitcher
 from omnivoice_tts_server.services_v2 import EventHub, QueueService, WerBenchmarkService
 from omnivoice_tts_server.voice_presets import ENGINE_SEEDS_MARKER_FILE, seed_voice_presets
 
@@ -305,6 +307,37 @@ def test_wer_run_records_its_engine_and_uses_that_engines_seed(tmp_path, monkeyp
     assert [row['seed'] for row in response['seed_leaderboard']] == [77]
 
 
+@pytest.mark.parametrize(
+    ('default_seed', 'random_seed', 'expected_seed'),
+    [(4242, None, 4242), (0, None, 0), (4242, 5, 5), (None, None, None)],
+)
+def test_wer_reports_the_seed_resolved_by_the_queue(tmp_path, monkeypatch, default_seed, random_seed, expected_seed) -> None:
+    svc, store, settings = _wer(tmp_path)
+    store.voice_profiles['voice_sonja'] = _voice()
+    queue = QueueService(store, object(), EventHub(store), settings)
+    svc.queue_service = queue
+
+    async def finish_synthesis(job_id: str):
+        job = store.jobs[job_id]
+        job.status = JobStatus.completed
+        job.final_audio = b'RIFF'
+        return job
+
+    monkeypatch.setattr(queue, 'wait_for_completion', finish_synthesis)
+    response = _finish(
+        svc, store,
+        WerBenchmarkCreateRequest(
+            count=1, exclusive=False, random_seed=random_seed,
+            request=SpeechRequest(input='x', default_seed=default_seed),
+        ),
+    )
+    assert response['status'] == 'completed', response['error_message']
+    assert response['seed_values'] == [random_seed]
+    assert response['summary']['success_count'] == 1
+    assert [row['seed'] for row in response['results']] == [expected_seed]
+    assert [row['seed'] for row in response['seed_leaderboard']] == [expected_seed]
+
+
 def test_engine_switch_during_a_run_stops_it_without_mixing_results(tmp_path, monkeypatch) -> None:
     svc, store, settings = _wer(tmp_path, backend='omnivoice')
 
@@ -392,9 +425,23 @@ def test_requeue_resolves_a_profile_seed_for_the_new_engine(tmp_path) -> None:
 # --- the client's default_seed (owner 21.12.2026: the voice's seed comes first) -----------------------------------
 
 
-@pytest.mark.parametrize(('backend', 'expected'), [('omnivoice', 9305), ('ming', 77), ('phonon', 4242)])
-def test_default_seed_applies_only_when_the_voice_has_none_for_the_engine(tmp_path, backend, expected) -> None:
-    queue, _ = _queue(tmp_path, _voice(9305, ming=77), backend)
+@pytest.mark.parametrize(
+    ('backend', 'omnivoice_seed', 'expected'),
+    [
+        ('omnivoice', 9305, 9305),
+        ('mock', 9305, 9305),
+        ('mock', None, 4242),
+        ('ming', 9305, 77),
+        ('audio8_realistic', 9305, 81),
+        ('audio8_preview', 9305, 82),
+        ('audio8_mini', 9305, 83),
+        ('audio8_onnx', 9305, 84),
+        ('phonon', 9305, 4242),
+    ],
+)
+def test_default_seed_applies_only_when_the_voice_has_none_for_the_engine(tmp_path, backend, omnivoice_seed, expected) -> None:
+    profile = _voice(omnivoice_seed, ming=77, audio8_realistic=81, audio8_preview=82, audio8_mini=83, audio8_onnx=84)
+    queue, _ = _queue(tmp_path, profile, backend)
     job = asyncio.run(queue.submit(SpeechRequest(input='Guten Tag.', default_seed=4242)))
     assert (job.request.seed, job.seed_from_profile) == (expected, True)
 
@@ -413,14 +460,22 @@ def test_without_any_seed_the_request_stays_random(tmp_path) -> None:
 
 def test_requeue_falls_back_to_the_default_seed_on_an_engine_without_a_voice_seed(tmp_path) -> None:
     queue, settings = _queue(tmp_path, _voice(9305), 'omnivoice')
-    job = asyncio.run(queue.submit(SpeechRequest(input='Erster Satz.', default_seed=4242)))
+    switcher = EngineSwitcher(SimpleNamespace(store=queue.store, queue_service=queue, settings=settings), {})
+    request = SpeechRequest(input='Erster Satz.', model=settings.active_model, default_seed=4242)
+    job = asyncio.run(queue.submit(request))
     assert job.request.seed == 9305
-    settings.runtime_backend = 'phonon'
-    queue.reapply_voice_seed(job)
+    held = [queue.store.waiting_requests.popleft()]
+    assert held == [job.job_id]
+
+    settings.runtime_backend = 'ming'
+    settings.active_model = MING_BASE_ALIAS
+    settings.supported_models = [MING_BASE_ALIAS]
+    assert asyncio.run(switcher._requeue(held)) == 1
+
+    assert list(queue.store.waiting_requests) == held
+    assert job.request.model is None
+    assert job.request.default_seed == 4242
     assert job.request.seed == 4242
-    settings.runtime_backend = 'omnivoice'
-    queue.reapply_voice_seed(job)
-    assert job.request.seed == 9305
 
 
 def test_default_seed_is_range_checked() -> None:

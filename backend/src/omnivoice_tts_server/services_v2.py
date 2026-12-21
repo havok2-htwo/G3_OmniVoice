@@ -1738,8 +1738,8 @@ class QueueService:
             request.seed = int(seed)
 
     def reapply_voice_seed(self, job: JobRecord) -> None:
-        """Resolve the profile seed again for the engine active now (a held job requeued after an engine switch).
-        A seed the client sent stays as it is."""
+        """Resolve the voice seed and default_seed again for a held job after an engine switch.
+        An explicit request.seed stays as it is."""
         if not job.seed_from_profile:
             return
         job.request.seed = None
@@ -3071,11 +3071,10 @@ class WerBenchmarkService:
         if seed is not None:
             request_update['seed'] = seed
         request = payload.request.model_copy(update=request_update)
-        job_id: str | None = None
+        job: JobRecord | None = None
         start = asyncio.get_running_loop().time()
         try:
             job = await self.queue_service.submit(request, owner_scope='wer-benchmark')
-            job_id = job.job_id
             finished = await asyncio.wait_for(
                 self.queue_service.wait_for_completion(job.job_id),
                 timeout=max(1, int(payload.completion_timeout_seconds)),
@@ -3086,9 +3085,9 @@ class WerBenchmarkService:
             return {
                 'success': True,
                 'index': index,
-                'seed': seed,
+                'seed': finished.request.seed,
                 'sentence': sentence,
-                'job_id': job_id,
+                'job_id': finished.job_id,
                 'audio': finished.final_audio,
                 'content_type': finished.content_type or 'audio/wav',
                 'metrics': JobMetrics(**finished.metrics),
@@ -3096,9 +3095,9 @@ class WerBenchmarkService:
                 'started_at': start,
             }
         except asyncio.TimeoutError:
-            if job_id:
+            if job is not None:
                 try:
-                    await self.queue_service.cancel(job_id)
+                    await self.queue_service.cancel(job.job_id)
                 except Exception:
                     pass
             synthesis_ms = int((asyncio.get_running_loop().time() - start) * 1000)
@@ -3106,10 +3105,10 @@ class WerBenchmarkService:
                 'success': False,
                 'result': WerBenchmarkItemResult(
                     index=index,
-                    seed=seed,
+                    seed=job.request.seed if job is not None else seed,
                     success=False,
                     source_text=sentence,
-                    job_id=job_id,
+                    job_id=job.job_id if job is not None else None,
                     synthesis_ms=synthesis_ms,
                     total_ms=synthesis_ms,
                     error_message=f'Request exceeded WER benchmark timeout of {payload.completion_timeout_seconds}s.',
@@ -3121,10 +3120,10 @@ class WerBenchmarkService:
                 'success': False,
                 'result': WerBenchmarkItemResult(
                     index=index,
-                    seed=seed,
+                    seed=job.request.seed if job is not None else seed,
                     success=False,
                     source_text=sentence,
-                    job_id=job_id,
+                    job_id=job.job_id if job is not None else None,
                     synthesis_ms=synthesis_ms,
                     total_ms=synthesis_ms,
                     error_message=str(exc),

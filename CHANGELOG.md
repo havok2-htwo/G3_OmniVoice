@@ -7,8 +7,11 @@ All notable changes to G3_OmniVoice are recorded here.
 ### Added - `default_seed`: the client's fallback seed after the voice's own seed
 
 - Speech requests accept `default_seed` (`0..2147483647`). It applies only when the request sends no `seed` and the
-  voice has no seed for the active engine: `seed` → the voice's seed → `default_seed` → random. A job held through an
-  engine switch resolves it again, like a voice seed. Clients that do not send it see no change.
+  voice has no seed for the active engine. If all three are absent, OmniVoice samples without a fixed seed,
+  Phonon uses its own default, Ming and Audio8 use seed `0`, and Mock generates its deterministic test tone.
+  A job held through an engine switch resolves `default_seed` again, like a voice seed.
+- WER results and the seed leaderboard now report the seed resolved on the synthesis job, including `default_seed`
+  when it supplied the seed.
 - Why: Genesis3 sent its global "Standard-Seed" as `seed`, which hid every voice's own seed. Owner 21.12.2026: the
   voice's seed comes first in the Standalone and on the server; only a seed typed into a workflow node beats it.
   Genesis3 now sends the setting as `default_seed`.
@@ -449,7 +452,7 @@ Measured on the RTX 4090 box (Ryzen 9 5900X, Windows 11), `num_step` 25; details
 - A voice profile stores one best seed per engine: `seed` stays the OmniVoice seed (older profiles, presets and PATCH
   clients unchanged), `engine_seeds` holds the Ming and Phonon seeds. A request or WER run without a seed uses the
   seed of the engine that is active at that moment, so Ming no longer gets the OmniVoice-benchmarked seed. A queued
-  job held through an engine switch is given the new engine's seed (a seed the client sent stays).
+  job held through an engine switch is given the new engine's seed (an explicit `seed` stays in effect).
 - `PATCH /api/admin/voices/{id}` takes an optional `engine` (`omnivoice` default, `ming`, `phonon`; unknown is 400);
   voice lists return `engine_seeds` next to `seed`.
 - `voice_presets/presets.json` may carry `engine_seeds`; existing installs get each engine's value once in a preset

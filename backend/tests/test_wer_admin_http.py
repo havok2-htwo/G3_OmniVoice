@@ -70,6 +70,17 @@ def test_voice_rename_keeps_the_seed() -> None:
     assert renamed.json()['seed'] == 42
 
 
+def test_speech_endpoint_rejects_out_of_range_default_seeds() -> None:
+    client = make_client()
+    try:
+        for seed in (-1, 2_147_483_648):
+            response = client.post('/v1/audio/speech', json={'input': 'Hallo.', 'default_seed': seed})
+            assert response.status_code == 422, response.text
+            assert response.json()['detail'][0]['loc'] == ['body', 'default_seed']
+    finally:
+        client.__exit__(None, None, None)
+
+
 def test_wer_run_rejects_an_unknown_voice() -> None:
     client = make_client()
     response = client.post('/api/admin/wer-benchmarks/runs', json={'count': 1, 'request': {'input': 'x', 'voice': 'Gibt es nicht'}})

@@ -338,6 +338,26 @@ def test_wer_reports_the_seed_resolved_by_the_queue(tmp_path, monkeypatch, defau
     assert [row['seed'] for row in response['seed_leaderboard']] == [expected_seed]
 
 
+def test_wer_reports_the_resolved_seed_when_synthesis_times_out(tmp_path, monkeypatch) -> None:
+    """Gegenprobe zum Erfolgspfad: auch ein Fehlschlag meldet den Seed, den die Queue aufgelöst hat."""
+    svc, store, settings = _wer(tmp_path)
+    store.voice_profiles['voice_sonja'] = _voice()
+    queue = QueueService(store, object(), EventHub(store), settings)
+    svc.queue_service = queue
+
+    async def hang(job_id: str):
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(queue, 'wait_for_completion', hang)
+    response = _finish(
+        svc, store,
+        WerBenchmarkCreateRequest(count=1, exclusive=False, request=SpeechRequest(input='x', default_seed=4242)),
+    )
+    assert response['status'] == 'completed', response['error_message']
+    assert response['summary']['success_count'] == 0
+    assert [row['seed'] for row in response['results']] == [4242]
+
+
 def test_engine_switch_during_a_run_stops_it_without_mixing_results(tmp_path, monkeypatch) -> None:
     svc, store, settings = _wer(tmp_path, backend='omnivoice')
 

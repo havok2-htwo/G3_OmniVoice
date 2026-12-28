@@ -31,8 +31,9 @@ test-models/
 data/
 artifacts/
 uploads/
-*.key
-*.pem
+# certificates and private keys never belong into an image (**/ = in every folder)
+**/*.key
+**/*.pem
 .tmp/
 tmp/
 temp/

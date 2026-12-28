@@ -91,6 +91,10 @@ Useful notes:
   OmniVoice samples without a fixed seed, Phonon uses its own default, and Ming and all four Audio8 variants use
   seed `0`. Mock resolves the OmniVoice profile seed and generates the same test tone regardless of seed.
   Older servers ignore `default_seed`.
+- A fixed seed does not guarantee the same audio on OmniVoice: requests are rendered in shared batches, and all
+  sentences of a batch with one common seed draw from one random stream. If requests with the same seed run at the same
+  time, the audio also depends on what else was in the batch and in which order. For repeatable audio send such requests
+  one after another.
 - `instructions` is used by `VoiceDesign`; unsupported instruction words are rejected by OmniVoice.
   On Ming it is the free-form delivery instruction (see "Ming delivery controls").
 - `ref_audio` is reserved for direct clone integrations; saved voice profiles are the normal UI/API path.
@@ -200,8 +204,8 @@ Response:
 GET /v1/tls
 ```
 
-No API key needed. Off (default): `{ "schema": 1, "enabled": false }`, plus `error` when it is switched on but does not
-run. On: also `port` (`18091`), `cert_sha256`, `ca_sha256`, `not_after`, `names`, `ca_pem`, `created`. Rules for clients
+No API key needed. Off (default): `{ "schema": 1, "enabled": false }`, plus `error` when it is switched on but not
+usable. On: also `port` (`18091`), `cert_sha256`, `ca_sha256`, `not_after`, `names`, `ca_pem`, `created`. Rules for clients
 are in `API_DOCUMENTATION.md`, setup in the README ("HTTPS access").
 
 ### Voices
@@ -330,7 +334,8 @@ Content-Type: application/json
 ```
 
 This submits a non-streaming job and waits for completion. It returns metadata,
-not audio bytes.
+not audio bytes. A client that disconnects before the answer cancels the job, here and
+on `POST /v1/audio/speech`.
 
 ```json
 {

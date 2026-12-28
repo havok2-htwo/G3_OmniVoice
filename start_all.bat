@@ -4,14 +4,14 @@ cd /d "%~dp0"
 title G3 OmniVoice Launcher
 
 REM Starts BOTH services in their own named windows:
-REM   - Backend  (FastAPI/uvicorn :8091) -> also serves the built UI at /admin and /demo
+REM   - Backend  (FastAPI/uvicorn :8091) -> also serves the built UI at /admin
 REM   - Frontend (Vite dev server  :5181) -> hot-reload, only needed for frontend development
 REM For normal use the backend alone is enough; the frontend dev server is optional.
 
 echo ============================================================
 echo  G3 OmniVoice - starting backend + frontend dev server
 echo ------------------------------------------------------------
-echo  Backend  : http://127.0.0.1:8091   (API + Admin/Demo UI)
+echo  Backend  : http://127.0.0.1:8091   (API + Admin UI)
 echo  Frontend : http://127.0.0.1:5181   (Vite dev, hot-reload)
 echo ============================================================
 echo.

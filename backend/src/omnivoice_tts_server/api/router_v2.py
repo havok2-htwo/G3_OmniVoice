@@ -2190,7 +2190,7 @@ async def synthesize(request: Request, payload: SpeechRequest, api_key_id: str |
     queue: QueueService = request.app.state.queue_service
     payload = _bind_voice_revision(request, payload)
     job = await _submit_or_429(queue, payload.model_copy(update={'stream': False}), owner_scope='public', api_key_id=api_key_id)
-    finished = await queue.wait_for_completion(job.job_id)
+    finished = await _wait_for_result(request, queue, job)
     if finished.status == JobStatus.cancelled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=finished.error_message or 'Synthesis cancelled')
     if finished.status != JobStatus.completed:
@@ -2286,9 +2286,9 @@ _ABANDONED_STREAM_CANCELS: set[asyncio.Task] = set()
 
 
 def _cancel_abandoned_stream(queue: QueueService, job: Any) -> None:
-    """Cancel the job of a stream whose client went away before the end.
+    """Cancel the job of a request whose client went away before the end; a job that has ended stays as it is.
 
-    A disconnect usually surfaces as the response task being cancelled (or the generator
+    With a stream a disconnect usually surfaces as the response task being cancelled (or the generator
     being closed), not through is_disconnected(), and an await in that finally block would be
     cancelled again, so the cancel runs as its own task."""
     if job.status in {JobStatus.completed, JobStatus.failed, JobStatus.cancelled}:
@@ -2303,6 +2303,31 @@ def _cancel_abandoned_stream(queue: QueueService, job: Any) -> None:
     task = asyncio.get_running_loop().create_task(run())
     _ABANDONED_STREAM_CANCELS.add(task)
     task.add_done_callback(_ABANDONED_STREAM_CANCELS.discard)
+
+
+async def _wait_for_result(request: Request, queue: QueueService, job: Any) -> Any:
+    """The finished job of a request without streaming. When its client goes away first, the job is cancelled.
+
+    Only for the job this very request submitted. Jobs of POST /v1/jobs outlive their request and never come here."""
+
+    async def client_gone() -> None:
+        # The body has been read: what comes next is the disconnect. Awaited instead of polled, because
+        # is_disconnected() stays False behind the http middleware of app.py.
+        while (await request.receive())['type'] != 'http.disconnect':
+            pass
+
+    finished = asyncio.create_task(queue.wait_for_completion(job.job_id))
+    gone = asyncio.create_task(client_gone())
+    try:
+        await asyncio.wait({finished, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if finished.done():
+            return finished.result()
+        gone.result()
+        raise HTTPException(status_code=499, detail='Client closed the request')  # for the log, nobody reads it
+    finally:
+        finished.cancel()
+        gone.cancel()
+        _cancel_abandoned_stream(queue, job)
 
 
 async def _open_opus_session(request: Request, payload: SpeechRequest) -> OpusStreamSession | None:
@@ -2570,7 +2595,7 @@ async def speech(request: Request, payload: OpenAISpeechRequest, api_key_id: str
         return StreamingResponse(stream_job(), media_type='audio/pcm', headers=_text_optimization_headers(job))
 
     job = await _submit_or_429(queue, payload.model_copy(update={'stream': False}), owner_scope='public', api_key_id=api_key_id)
-    finished = await queue.wait_for_completion(job.job_id)
+    finished = await _wait_for_result(request, queue, job)
     if finished.status == JobStatus.cancelled:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=finished.error_message or 'Synthesis cancelled')
     if finished.status != JobStatus.completed or not finished.final_audio:

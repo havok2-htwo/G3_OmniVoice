@@ -4,6 +4,25 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - HTTPS comes back by itself, the end of the certificate is checked daily (shared G3 module)
+
+- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries HTTPS again about every 30 s
+  instead of staying without it until the next restart. It never creates a certificate or CA on the way; only the first
+  attempt after a start with an empty directory does. `GET /v1/tls` shows the error until HTTPS is back, the log only
+  the changes. HTTP and the time a shutdown takes are unaffected.
+- The end of the certificate is checked once a day instead of only at the start: the log warns once a day from 60 days
+  before the end, and after the end `GET /v1/tls` answers `enabled: false` with the new code `certificate_expired` (the
+  port stays open). The panel "HTTPS access" knows the code and no longer asks for a restart where none is needed.
+- Docs: monitor `GET /v1/tls`; `--ssl-no-revoke` for `curl` on Windows.
+
+### Fixed - a client that leaves a request without streaming cancels its job
+
+- `POST /v1/audio/speech` without `stream` and `POST /api/v1/synthesize` rendered the whole text although the client was
+  gone. Now the job is cancelled at once, as with streams: a waiting job is never rendered, a running one ends with its
+  current batch at the latest. Other requests, also with the same text or in the same batch, and jobs of `POST /v1/jobs` go on.
+- Docs: `GET /demo` does not exist; a fixed seed does not guarantee the same audio on OmniVoice when requests with the
+  same seed share a batch.
+
 ### Added - optional HTTPS port and `GET /v1/tls` (shared G3 module, schema 1)
 
 - `backend/src/omnivoice_tts_server/g3_tls.py`, identical in all four G3 services, off by default: `G3_TLS_ENABLED=1`

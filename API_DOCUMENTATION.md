@@ -32,7 +32,6 @@ OpenAPI / interactive docs:
 Frontend routes served by the backend when `frontend/dist` exists:
 
 - `GET /`
-- `GET /demo`
 - `GET /admin`
 
 ## Authentication
@@ -255,6 +254,10 @@ Notes:
   seed for the active engine, then `default_seed`. With all three absent, OmniVoice samples without a fixed seed,
   Phonon uses its own default, and Ming and all four Audio8 variants use seed `0`. Mock resolves the OmniVoice
   profile seed and generates the same test tone regardless of seed.
+- A fixed seed does not guarantee the same audio on OmniVoice: requests are rendered in shared batches, and all
+  sentences of a batch with one common seed draw from one random stream. If requests with the same seed run at the same
+  time, the audio also depends on what else was in the batch and in which order. For repeatable audio send such requests
+  one after another.
 - `language` is an optional synthesis hint. `Auto` (the default) and any unrecognized value let OmniVoice auto-detect the language from the text. The curated UI labels (`Deutsch`, `English`, `Français`, …) are mapped to OmniVoice language codes (`de`, `en`, `fr`, …) before generation; specifying the language can slightly improve pronunciation/quality. The label list is served by `GET /api/v1/languages` and surfaced as a dropdown in both the Demo and Admin Quick Synthesis UIs.
 - `instructions` is used by `VoiceDesign`; invalid instruction terms are rejected.
   On Ming it is the free-form delivery instruction (see "Delivery controls (Ming)").
@@ -850,9 +853,15 @@ holds public data only, `Cache-Control: no-store`. The same answer on both ports
   `names`: IPs and host names in the certificate, without prefix. `not_after`: ISO 8601 in UTC.
 - `created` (ISO 8601 in UTC, information only): when this service made the certificate and its CA. Missing with an own
   certificate (`G3_TLS_CERT_FILE`).
-- Switched off: `{"schema": 1, "enabled": false}`. Switched on but not running: the same plus `error`, one of
-  `config_error`, `certificate_error`, `cryptography_missing`, `port_unavailable`, `not_ready` (still being prepared,
-  ask again), `listener_stopped`, `no_lifespan`, `internal_error`; the reason is in the server log.
+- Switched off: `{"schema": 1, "enabled": false}`. Switched on but not usable: the same plus `error`, one of
+  `config_error`, `certificate_error`, `certificate_expired`, `cryptography_missing`, `port_unavailable`, `not_ready`
+  (still being prepared, ask again), `listener_stopped`, `no_lifespan`, `internal_error`; the reason is in the server log.
+- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries again about every 30 s. The error
+  stays until HTTPS is back, then the answer is `enabled: true` as before. No new certificate or CA is created on the way.
+- `certificate_expired`: `not_after` has passed by the server's clock. The HTTPS port still answers, but clients that
+  check the certificate refuse it. The certificate is not renewed on its own.
+- For monitoring: ask this route over HTTP and alert when `enabled` is not `true`. `/health` says nothing about HTTPS.
+- `curl` on Windows needs `--ssl-no-revoke` next to `--cacert`, because the CA has no revocation list.
 - Servers before this version answer 404: treat it like switched off.
 - No silent fallback: a client that has used HTTPS with this address once must not send keys or content over HTTP by
   itself when the answer says `enabled: false`, carries `error`, is 404 or missing. The answer over HTTP can be forged,
@@ -866,6 +875,7 @@ Purpose:
 - submits a non-streaming synthesis job
 - waits for completion
 - returns metadata, not audio bytes
+- a client that disconnects before the answer cancels the job
 
 Content type:
 
@@ -987,6 +997,8 @@ Behavior:
 - `stream=false` with `response_format="wav"`: returns `audio/wav`
 - `stream=false` with `response_format="mp3"`: returns `audio/mpeg`
 - `stream=false` with `response_format="opus"`: returns `audio/ogg` (Ogg/Opus, 64 kbit/s by default)
+- a client that disconnects before the end cancels its job, with and without streaming. A job that should go on without
+  the connection belongs to `POST /v1/jobs`.
 - `stream=true`: returns raw `audio/pcm` chunks; with `response_format="opus"` an Ogg/Opus stream (below)
 - streaming PCM is mono, signed 16-bit little-endian. It is 24 kHz on OmniVoice, Ming and Phonon (Ming resamples its
   44.1 kHz output per stream), but 44.1 kHz on the Audio8 engines by default: the stream has no header, so read

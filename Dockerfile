@@ -13,7 +13,7 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 
-# Build the multi-page dashboard (index/admin/demo) -> /build/frontend/dist
+# Build the multi-page dashboard (index/admin) -> /build/frontend/dist
 COPY frontend/ ./
 RUN npm run build
 

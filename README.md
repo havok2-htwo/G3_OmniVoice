@@ -156,9 +156,11 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
 - The first start creates a CA of its own and a server certificate for 5 years (`server.key`, `server.pem`, `ca.pem`).
   The CA's key is never written, so nobody can issue further certificates with it. Back up `data/tls` like a password.
 - Later starts use the same files. They are never replaced or renewed on their own, also not when a file is missing or
-  damaged (HTTPS stays off then), because clients remember the CA; from 60 days before the end the log warns. For a new
-  certificate (other names, new term) stop the server, delete the directory, start again, and make the clients trust the
-  new one.
+  damaged (HTTPS stays off then), because clients remember the CA. For a new certificate (other names, new term) stop
+  the server, delete the directory, start again, and make the clients trust the new one.
+- The end date is checked at the start and once a day: from 60 days before the end the log warns once a day. After the
+  end `GET /v1/tls` shows `enabled: false` with `certificate_expired`. The port stays open, so clients report the expired
+  certificate themselves, and a wrong clock on this machine cuts nobody off.
 - To renew certificates without asking clients again, use an own certificate and keep its CA key outside the service.
 - The admin UI shows the state under **API keys**, panel **HTTPS access**: port, SHA-256 of the CA (in groups of four;
   copying gives the plain 64 digits, as Genesis3 expects them), names, creation and end date, and what to do when HTTPS
@@ -170,6 +172,14 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
   certificate, mistyped setting), HTTP still runs. The log says `[G3_TLS] ERROR: HTTPS is NOT available`, and
   `GET /v1/tls` shows `enabled: false` with an `error` code. Clients that have used HTTPS before must report that and
   not fall back to HTTP on their own.
+- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries HTTPS again about every 30 s,
+  without a restart and without ever creating a certificate or CA on the way: it uses the certificate it has loaded, or
+  the files once they are restored. The log shows the fault and the recovery, not every attempt. Other faults need a
+  restart.
+- Monitor `GET /v1/tls` over HTTP and alert when `enabled` is not `true`. `/health` and systemd stay green when only
+  HTTPS is down, and clients without a fallback then lose the service.
+- `curl` on Windows (Schannel) refuses the connection in spite of the right `--cacert`, because the CA has no revocation
+  list; add `--ssl-no-revoke`.
 - Key file rights: on Linux the generated `server.key` is 0600 and set back to it at every start; an own key that every
   user can read gets a warning and is not changed. On Windows the generated key is readable by the service account,
   SYSTEM and Administrators only, but the rights are set once, at its creation, and not checked later; for an own key

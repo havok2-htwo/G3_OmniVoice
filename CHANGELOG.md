@@ -4,6 +4,11 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Fixed - A stop no longer hangs while a dashboard is open
+
+- An open admin dashboard is an endless stream, and the server waited for it until systemd killed the process after 90 s.
+  Requests that are still running now get 20 s to finish, on both ports, then they are cancelled.
+
 ### Changed - HTTPS comes back by itself, the end of the certificate is checked daily (shared G3 module)
 
 - After `port_unavailable`, `listener_stopped`, `certificate_error` and `internal_error` the server tries HTTPS again

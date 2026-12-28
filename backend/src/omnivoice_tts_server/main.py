@@ -59,7 +59,9 @@ def main() -> None:
     with windows_timer_resolution():
         # uvicorn.run(), plus the optional HTTPS port (G3_TLS_ENABLED, off by default).
         run_server(
-            app, service='tts', host=settings.host, port=settings.port, tls_dir=settings.data_dir / 'tls', reload=False
+            app, service='tts', host=settings.host, port=settings.port, tls_dir=settings.data_dir / 'tls', reload=False,
+            # An open dashboard is an endless stream; without a limit a stop waits until systemd kills the process (90 s).
+            timeout_graceful_shutdown=20,
         )
 
 

@@ -29,6 +29,7 @@ from .domain.state import InMemoryStore, VoiceRevisionMismatch
 from .finetune import FinetuneService, FinetuneTrainer
 from .finetune.registry import seed_supported_models
 from .g3_load import LoadMiddleware, add_load_route, configure_load_meter
+from .g3_tls import add_tls_route
 from .model_routing import ModelNotLoadedError
 from .presets import FIRST_START_PRESET, apply_first_start_preset
 from .runtime_v2 import build_synthesizer
@@ -347,6 +348,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_router)
     # Same gate as GET /v1/models; registered before the frontend catch-all route.
     add_load_route(app, authorize=authorize_api_key, tracker=load_tracker)
+    # GET /v1/tls (shared G3 module, schema 1): HTTPS access of this service, public data only, no key.
+    add_tls_route(app)
     configure_frontend(app, settings)
 
     @app.exception_handler(ModelNotLoadedError)

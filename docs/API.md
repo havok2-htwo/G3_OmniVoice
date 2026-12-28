@@ -194,6 +194,16 @@ Response:
 { "ok": true }
 ```
 
+### HTTPS access
+
+```http
+GET /v1/tls
+```
+
+No API key needed. Off (default): `{ "schema": 1, "enabled": false }`, plus `error` when it is switched on but does not
+run. On: also `port` (`18091`), `cert_sha256`, `ca_sha256`, `not_after`, `names`, `ca_pem`, `created`. Rules for clients
+are in `API_DOCUMENTATION.md`, setup in the README ("HTTPS access").
+
 ### Voices
 
 ```http

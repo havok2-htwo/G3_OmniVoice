@@ -36,8 +36,10 @@ coverage/
 htmlcov/
 *.coverage
 
-# Audio and runtime data
+# Audio and runtime data (data/tls/: certificate and private key of the optional HTTPS port)
 data/
+*.key
+*.pem
 artifacts/
 uploads/
 

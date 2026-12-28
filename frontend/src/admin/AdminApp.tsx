@@ -70,6 +70,7 @@ import { ModelPicker } from "./ModelPicker";
 import { TrainingPanel } from "./TrainingPanel";
 import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
 import { PerfPanel, clearPerfHistory, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
+import { TlsPanel } from "../TlsPanel";
 import { ToastHost, toast } from "../Toasts";
 import { AdminHeader, AuthFrame, TabBar, gpuChipText, useHashTab, type StateBadge } from "../AdminChrome";
 import { ServedModelsPanel, servedModelsChip, servedStateBadge, type ServedEntry } from "../ServedModelsPanel";
@@ -2628,6 +2629,7 @@ export function AdminApp() {
           {adminTab === "training" && finetuneSupported ? <TrainingPanel adminKey={adminKey} onMessage={setMessage} onError={setError} /> : null}
           {adminTab === "history" ? historyTab : null}
           {adminTab === "api-keys" ? apiKeysTab : null}
+          {adminTab === "api-keys" ? <TlsPanel /> : null}
           {adminTab === "account" ? accountTab : null}
         </main>
       </div>

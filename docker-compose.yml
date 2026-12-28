@@ -35,6 +35,8 @@ services:
     restart: unless-stopped
     ports:
       - "8091:8091"
+      # Optional HTTPS port: G3_TLS_ENABLED=1 and G3_TLS_NAMES=<IP or name of this host> in .env (README, HTTPS access)
+      # - "18091:18091"
     env_file:
       - path: .env
         required: false

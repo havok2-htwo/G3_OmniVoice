@@ -134,7 +134,8 @@ RUN useradd --create-home --uid 1000 app \
     && chown -R app:app /app
 USER app
 
-EXPOSE 8091
+# 18091: optional HTTPS port (G3_TLS_ENABLED=1, off by default)
+EXPOSE 8091 18091
 VOLUME ["/app/models", "/app/data"]
 
 # First boot downloads ~3 GB + warms up the model, so allow a long startup grace period.

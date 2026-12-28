@@ -18,6 +18,7 @@ FastAPI backend for the local OmniVoice stack.
 - `OMNIVOICE_TTS_WHISPER_PATH`
 - `OMNIVOICE_TTS_PREFERRED_DEVICE`
 - `OMNIVOICE_TTS_TORCH_DTYPE`
+- `G3_TLS_ENABLED`, `G3_TLS_PORT`, `G3_TLS_NAMES`, ...: optional HTTPS port (see "HTTPS access" in the main README)
 
 Default model directory:
 

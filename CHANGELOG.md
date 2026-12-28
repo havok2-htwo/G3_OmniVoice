@@ -4,6 +4,22 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - optional HTTPS port and `GET /v1/tls` (shared G3 module, schema 1)
+
+- `backend/src/omnivoice_tts_server/g3_tls.py`, identical in all four G3 services, off by default: `G3_TLS_ENABLED=1`
+  opens `18091` (HTTP port + 10000, `G3_TLS_PORT`) next to the unchanged HTTP port 8091, with the same API, streaming,
+  admin UI and API keys, TLS 1.2 or newer, HTTP/1.1, from the same process and model.
+- `GET /v1/tls` (no key) tells clients whether HTTPS is on, its port, the SHA-256 of certificate and CA, the names, the
+  creation and end date and the CA to trust. Clients that have used HTTPS once must not fall back to HTTP on their own
+  (`API_DOCUMENTATION.md`).
+- The first start creates a CA of its own and a server certificate for 5 years in `data/tls/` (CA key never written,
+  server key readable by the service account only). It survives restarts and is never replaced or renewed on its own,
+  also not when files are missing or damaged. An own certificate can be given by path together with the CA that issued
+  it. A problem with HTTPS never stops the HTTP port: it is logged and shown as `error` in `GET /v1/tls`.
+- Admin UI: panel "HTTPS access" on the API keys tab (shared `frontend/src/TlsPanel.tsx`) with state, port, SHA-256 of
+  the CA (copying gives the plain 64 digits), names, dates and one sentence per `error` code.
+- New dependency `cryptography` (Apache-2.0 or BSD-3-Clause), only imported when HTTPS is on.
+
 ### Added - `default_seed`: the client's fallback seed after the voice's own seed
 
 - Speech requests accept `default_seed` (`0..2147483647`). It applies only when the request sends no `seed` and the

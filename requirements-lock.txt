@@ -59,6 +59,8 @@ cffi==2.0.0
 charset-normalizer==3.4.7
 click==8.4.1
 colorama==0.4.6
+# cryptography: certificate of the optional HTTPS port (g3_tls.py); only imported when G3_TLS_ENABLED is set.
+cryptography==51.0.1
 decorator==5.3.1
 docopt==0.6.2
 fastapi==0.136.3

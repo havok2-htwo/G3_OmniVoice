@@ -31,6 +31,8 @@ test-models/
 data/
 artifacts/
 uploads/
+*.key
+*.pem
 .tmp/
 tmp/
 temp/

@@ -4,10 +4,9 @@ import contextlib
 import sys
 from collections.abc import Iterator
 
-import uvicorn
-
 from .app import create_app
 from .config import get_settings
+from .g3_tls import run_server
 
 app = create_app()
 
@@ -58,7 +57,10 @@ def main() -> None:
 
     settings = get_settings()
     with windows_timer_resolution():
-        uvicorn.run(app, host=settings.host, port=settings.port, reload=False)
+        # uvicorn.run(), plus the optional HTTPS port (G3_TLS_ENABLED, off by default).
+        run_server(
+            app, service='tts', host=settings.host, port=settings.port, tls_dir=settings.data_dir / 'tls', reload=False
+        )
 
 
 if __name__ == '__main__':

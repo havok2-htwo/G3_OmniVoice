@@ -22,6 +22,7 @@ Relevant route and storage implementations:
 Default local server URL:
 
 - `http://127.0.0.1:8091`
+- `https://<host>:18091` when the optional HTTPS port is on (`G3_TLS_ENABLED=1`, README "HTTPS access"; see `GET /v1/tls`)
 
 OpenAPI / interactive docs:
 
@@ -39,7 +40,7 @@ Frontend routes served by the backend when `frontend/dist` exists:
 Open/public routes:
 
 - no API key required until at least one client API key exists
-- once client API keys exist, public callers send `Authorization: Bearer <key>` (OpenAI SDKs do this) or `X-API-Key: <key>`; this covers synthesis, `/v1/jobs`, `/v1/jobs/{id}/audio`, the model and voice listings and the capabilities routes (`/health` and `/v1/audio/languages` stay open)
+- once client API keys exist, public callers send `Authorization: Bearer <key>` (OpenAI SDKs do this) or `X-API-Key: <key>`; this covers synthesis, `/v1/jobs`, `/v1/jobs/{id}/audio`, the model and voice listings and the capabilities routes (`/health`, `/v1/audio/languages` and `/v1/tls` stay open)
 - intended for local demo, compatibility clients, and performance testing
 
 Protected admin routes:
@@ -68,6 +69,7 @@ Persisted local files:
 - `data/settings_presets.json`: named settings presets
 - `data/voice_profiles.json`: custom voice metadata, consent flag, file name, and `ref_text`
 - `data/voices/<voice_id>.wav`: normalized 24 kHz WAV samples for custom voices
+- `data/tls/`: key, certificate and CA of the optional HTTPS port, created at the first start with `G3_TLS_ENABLED=1`
 
 Presets store only settings values. They do not embed voice audio or
 transcriptions.
@@ -829,6 +831,33 @@ Load of this service (shared G3 load meter `g3_load.py`, schema 1, identical in 
 - `queued`: requests waiting in the synthesis queue. `gpus`: the cards this service uses, NVML utilisation of the
   whole card (all processes) sampled once per second; empty without NVML.
 - `history`: 15 minutes in 90 buckets of 10 s, oldest first, empty buckets as zeros; `others_busy` excludes the caller.
+
+### `GET /v1/tls`
+
+HTTPS access of this service (shared G3 module `g3_tls.py`, schema 1). Needs no API key, also when client keys exist,
+holds public data only, `Cache-Control: no-store`. The same answer on both ports:
+
+```json
+{"schema": 1, "enabled": true, "port": 18091, "cert_sha256": "<64 lower-case hex digits>",
+ "ca_sha256": "<64 lower-case hex digits>", "not_after": "2031-12-28T00:00:00Z",
+ "names": ["192.0.2.10", "tts.example", "localhost", "127.0.0.1", "::1"], "ca_pem": "-----BEGIN CERTIFICATE-----\n...",
+ "created": "2026-12-28T00:00:00Z"}
+```
+
+- `port`: HTTPS port on the same host, with the same routes and API keys. `cert_sha256`: SHA-256 of the server
+  certificate (DER). `ca_pem`: the CA to trust for this service only, exactly one certificate of at most 16 KiB.
+  `ca_sha256`: SHA-256 of that CA (DER); this is what a client remembers per address. Compute it from `ca_pem` yourself.
+  `names`: IPs and host names in the certificate, without prefix. `not_after`: ISO 8601 in UTC.
+- `created` (ISO 8601 in UTC, information only): when this service made the certificate and its CA. Missing with an own
+  certificate (`G3_TLS_CERT_FILE`).
+- Switched off: `{"schema": 1, "enabled": false}`. Switched on but not running: the same plus `error`, one of
+  `config_error`, `certificate_error`, `cryptography_missing`, `port_unavailable`, `not_ready` (still being prepared,
+  ask again), `listener_stopped`, `no_lifespan`, `internal_error`; the reason is in the server log.
+- Servers before this version answer 404: treat it like switched off.
+- No silent fallback: a client that has used HTTPS with this address once must not send keys or content over HTTP by
+  itself when the answer says `enabled: false`, carries `error`, is 404 or missing. The answer over HTTP can be forged,
+  and a fault would otherwise go unnoticed. Report it and let the user decide. The same goes for another `ca_sha256`.
+- Ask only a service you address directly. Behind a gateway the port is not the gateway's.
 
 ### `POST /api/v1/synthesize`
 

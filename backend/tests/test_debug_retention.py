@@ -7,7 +7,7 @@ import json
 import logging
 import threading
 import time
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +18,7 @@ from omnivoice_tts_server.app import create_app
 from omnivoice_tts_server.config import Settings
 from omnivoice_tts_server.domain.models import JobStatus, SpeechRequest, TaskType
 from omnivoice_tts_server.domain.state import InMemoryStore, JobRecord, VoiceProfileRecord, new_id, utcnow
-from omnivoice_tts_server.runtime_v2 import OMNIVOICE_BASE_ALIAS, OmniVoiceSynthesizer
+from omnivoice_tts_server.runtime_v2 import OMNIVOICE_BASE_ALIAS, BatchSynthesisItem, OmniVoiceSynthesizer
 from test_app import make_client, make_wav_bytes, wait_for_admin_job_status
 from test_audio8_runtime import FakeEngine as FakeAudio8Engine
 from test_audio8_runtime import _collect as collect_audio8
@@ -28,7 +28,7 @@ from test_ming_runtime import FakeEngine as FakeMingEngine
 from test_ming_runtime import _collect as collect_ming
 from test_ming_runtime import _item as ming_item
 from test_ming_runtime import _wav_bytes, synth_env  # noqa: F401 - fixture
-from test_runtime_v2 import install_fake_omnivoice, make_settings, run_render
+from test_runtime_v2 import FakeOmniVoiceModel, install_fake_omnivoice, make_settings, run_render
 
 SECRET = 'Geheimer Satz für Frau Beispiel.'
 DEBUG = '/api/admin/debug'
@@ -318,8 +318,6 @@ def test_omnivoice_forgets_the_voice_of_a_single_request(tmp_path, monkeypatch) 
     asyncio.run(synth.ensure_model(OMNIVOICE_BASE_ALIAS))
 
     def render(**fields) -> None:
-        from omnivoice_tts_server.runtime_v2 import BatchSynthesisItem
-
         request = SpeechRequest(input='Hallo.', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, **fields)
         run_render(synth, [BatchSynthesisItem(job_id='j', sentence_index=0, text='Hallo.', request=request)])
 
@@ -338,6 +336,20 @@ def test_omnivoice_forgets_the_voice_of_a_single_request(tmp_path, monkeypatch) 
     _age(synth)
     synth.prune_request_prompts(285)
     assert set(store.prompt_cache) == saved, 'the saved voice stays'
+
+
+def test_two_recordings_that_start_alike_are_two_voices(tmp_path, monkeypatch) -> None:
+    """The same transcript and the same first samples (silence): the second request got the voice of the first one."""
+    install_fake_omnivoice(monkeypatch)
+    synth = OmniVoiceSynthesizer(settings=make_settings(tmp_path), store=InMemoryStore(max_queue_size=8))
+    asyncio.run(synth.ensure_model(OMNIVOICE_BASE_ALIAS))
+    head = 'data:audio/wav;base64,' + 'A' * 400
+    for tail in ('AAAA', 'BBBB', 'AAAA'):
+        request = SpeechRequest(input='Hallo.', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, ref_audio=head + tail,
+                                ref_text='Gleicher Text.')
+        run_render(synth, [BatchSynthesisItem(job_id='j', sentence_index=0, text='Hallo.', request=request)])
+    prompts = [call['voice_clone_prompt'][0] for call in FakeOmniVoiceModel.instances[-1].calls]
+    assert prompts[0] is prompts[2] and prompts[0] is not prompts[1]
 
 
 @pytest.mark.parametrize('engine', ['ming', 'audio8_realistic', 'audio8_onnx'])
@@ -421,19 +433,75 @@ class _Stream:
         pass
 
 
-def test_the_server_starts_without_access_lines_and_logs_thread_crashes(monkeypatch, caplog) -> None:
+def test_the_server_starts_without_access_lines(monkeypatch) -> None:
     pytest.importorskip('torch')  # main() sets torch flags
     seen: dict = {}
     monkeypatch.setattr(server_main, 'run_server', lambda app, **kwargs: seen.update(kwargs))
-    monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
+    before = threading.excepthook
+    monkeypatch.setattr(threading, 'excepthook', before)
     server_main.main()
     assert seen['access_log'] is False
+    assert threading.excepthook is before, 'g3_debug reports crashed threads, a hook of our own would do it twice'
+
+
+def test_a_crashed_thread_is_reported_once_without_its_text(client, monkeypatch) -> None:
+    stream = _Stream()
+    monkeypatch.setattr('sys.stderr', stream)
 
     def crash() -> None:
-        raise ValueError('x')
+        raise ValueError(SECRET)
 
-    thread = threading.Thread(target=crash, name='probe')
+    thread = threading.Thread(target=crash)
     thread.start()
     thread.join()
-    record = next(r for r in caplog.records if 'thread probe crashed' in r.getMessage())
-    assert record.exc_info[0] is ValueError
+    assert stream.text.count('ValueError') == 1 and 'in crash' in stream.text
+    assert SECRET not in stream.text
+
+
+def test_an_unknown_language_is_neither_logged_nor_passed_on(tmp_path, monkeypatch, caplog) -> None:
+    """OmniVoice writes a language it does not know to the log as it came in the request."""
+    install_fake_omnivoice(monkeypatch)
+    synth = OmniVoiceSynthesizer(settings=make_settings(tmp_path), store=InMemoryStore(max_queue_size=8))
+    asyncio.run(synth.ensure_model('k2-fsa/OmniVoice-AutoVoice'))
+
+    def render(language: str) -> list:
+        request = SpeechRequest(input='Hallo.', model='k2-fsa/OmniVoice-AutoVoice', task_type=TaskType.custom_voice,
+                                language=language, metadata={'normalize_text': True})
+        run_render(synth, [BatchSynthesisItem(job_id='j', sentence_index=0, text='Hallo.', request=request)])
+        return FakeOmniVoiceModel.instances[-1].calls[-1]['language']
+
+    with caplog.at_level(logging.DEBUG):
+        assert render(SECRET) == [None]
+    assert 'normalize_text ignored' in caplog.text and SECRET not in caplog.text
+    assert render('Deutsch') == ['de'] and render('en') == ['en']
+
+
+# -- API keys ------------------------------------------------------------------------------------------------------
+
+
+def test_a_key_remembers_only_the_day_of_its_last_use(tmp_path) -> None:
+    store = InMemoryStore(max_queue_size=8)
+    store.load_secrets(tmp_path)
+    key_id = store.create_api_key('Genesis3')['id']
+    path = tmp_path / 'server_secrets.json'
+
+    def saved() -> dict:
+        return json.loads(path.read_text(encoding='utf-8'))['api_keys'][key_id]['usage']
+
+    days = {date.today().isoformat()}
+    store.record_api_key_usage(key_id, 1.0)
+    store.save_secrets(tmp_path)
+    days.add(date.today().isoformat())  # midnight
+    assert saved()['last_used_at'] in days
+    assert store.list_api_keys()[0]['usage'] == saved()
+
+    # A file of the version before: the time goes with the first start, the totals stay.
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    noon = datetime(2026, 12, 24, 12, 31, 7, 123456).astimezone()
+    payload['api_keys'][key_id]['usage']['last_used_at'] = noon.astimezone(timezone.utc).isoformat()
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    for _ in range(2):  # the second start finds the plain day
+        InMemoryStore(max_queue_size=8).load_secrets(tmp_path)
+        assert saved() == {'total_seconds_processed': 1.0, 'request_count': 1, 'last_used_at': '2026-12-24'}
+    # What the version before does with it when the server goes back.
+    assert datetime.fromisoformat(saved()['last_used_at'])

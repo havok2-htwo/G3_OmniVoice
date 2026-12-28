@@ -63,7 +63,7 @@ comes from `Settings.data_dir` and can be overridden with
 
 Persisted local files:
 
-- `data/server_secrets.json`: admin users, sessions, and client API key hashes
+- `data/server_secrets.json`: admin users, sessions, and client API key hashes with their totals and the day of the last use
 - `data/runtime_settings.json`: settings saved via `PUT /api/admin/settings`
 - `data/settings_presets.json`: named settings presets
 - `data/voice_profiles.json`: custom voice metadata, consent flag, file name, and `ref_text`
@@ -263,7 +263,7 @@ Notes:
   sentences of a batch with one common seed draw from one random stream. If requests with the same seed run at the same
   time, the audio also depends on what else was in the batch and in which order. For repeatable audio send such requests
   one after another.
-- `language` is an optional synthesis hint. `Auto` (the default) and any unrecognized value let OmniVoice auto-detect the language from the text. The curated UI labels (`Deutsch`, `English`, `Français`, …) are mapped to OmniVoice language codes (`de`, `en`, `fr`, …) before generation; specifying the language can slightly improve pronunciation/quality. The label list is served by `GET /api/v1/languages` and surfaced as a dropdown in both the Demo and Admin Quick Synthesis UIs.
+- `language` is an optional synthesis hint. `Auto` (the default) and any unrecognized value let OmniVoice auto-detect the language from the text; an unrecognized value is not logged. The curated UI labels (`Deutsch`, `English`, `Français`, …) are mapped to OmniVoice language codes (`de`, `en`, `fr`, …) before generation; specifying the language can slightly improve pronunciation/quality. The label list is served by `GET /api/v1/languages` and surfaced as a dropdown in both the Demo and Admin Quick Synthesis UIs.
 - `instructions` is used by `VoiceDesign`; invalid instruction terms are rejected.
   On Ming it is the free-form delivery instruction (see "Delivery controls (Ming)").
 - `emotion`, `speaking_rate`, `pitch`, `volume` and `reference_mode` are Ming delivery
@@ -1183,7 +1183,8 @@ Purpose:
 
 Purpose:
 
-- returns metadata for admin-managed client API keys
+- returns metadata for admin-managed client API keys; `usage.last_used_at` is the day of the last use (`2026-12-28`, time
+  zone of the server) or `null`, never the time
 
 ### `POST /api/admin/api-keys`
 

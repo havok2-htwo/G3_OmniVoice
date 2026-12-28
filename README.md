@@ -193,8 +193,8 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
 
 Normally the server keeps details of a single request (text, audio, reference recording, sender) for 5 minutes at most,
 in memory only, and writes none of them to disk or to the log. A finished job can be fetched for 285 s. Benchmark runs
-keep their numbers, not their texts. Voices, settings, users, keys with their totals and finetune data stay until you
-delete them.
+keep their numbers, not their texts. Voices, settings, users, keys with their totals and the day of their last use, and
+finetune data stay until you delete them.
 
 To look for a fault, switch on **Debug recording** on the Settings tab for 1, 8 or 24 hours or until you switch it off.
 Only then does the server write requests, with texts and IP addresses, to `data/debug.log`, and finished jobs stay in

@@ -642,6 +642,7 @@ class Audio8OnnxEngine:
                 worker.put(None)
                 return
             self._render_row(row, worker)
+            row = None  # or it stays in memory while this loop waits
 
     def _render_row(self, row: _Row, worker: _Worker) -> None:
         for index, fragment in enumerate(row.fragments):
@@ -704,6 +705,7 @@ class Audio8OnnxEngine:
                 logger.exception('Audio8 decode of row %s failed', job.row.row_id)
                 job.row.cancelled = True  # its LM thread stops at the next step
                 self._finish(job.row, exc)
+            job = None  # or it stays in memory while this loop waits
 
     def _decode_job(self, worker: _Worker, job: _Job) -> None:
         row = job.row

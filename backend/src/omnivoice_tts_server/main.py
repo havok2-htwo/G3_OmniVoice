@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-import logging
 import sys
-import threading
 from collections.abc import Iterator
 
 from .app import create_app
@@ -49,17 +47,6 @@ def windows_timer_resolution(period_ms: int = 1) -> Iterator[None]:
                 ctypes.windll.winmm.timeEndPeriod(period_ms)
 
 
-def _log_thread_crash(args: threading.ExceptHookArgs) -> None:
-    """Python prints the crash of a thread with its error text, which can quote a request. Through the log it shows
-    only type and place (g3_debug cleans the traceback)."""
-    if args.exc_type is SystemExit:
-        return
-    logging.getLogger('omnivoice_tts_server').error(
-        'thread %s crashed', args.thread.name if args.thread else '?',
-        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
-    )
-
-
 def main() -> None:
     import torch
 
@@ -68,7 +55,6 @@ def main() -> None:
         torch.backends.cudnn.allow_tf32 = True
         torch.set_float32_matmul_precision('high')
 
-    threading.excepthook = _log_thread_crash
     settings = get_settings()
     with windows_timer_resolution():
         # uvicorn.run(), plus the optional HTTPS port (G3_TLS_ENABLED, off by default).

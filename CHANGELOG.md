@@ -22,6 +22,18 @@ All notable changes to G3_OmniVoice are recorded here.
   (mode 0600, 2 x 20 MB at most) and kept beyond the 5 minutes; every admin page says so. Switching it off or its end
   deletes the recording. It survives a restart.
 - `g3_load.py` keeps a sender only as a hash with a random value per process start. `GET /v1/load` is unchanged.
+- API keys: only the day of the last use is stored and shown, no longer the time. Times stored by older versions are
+  shortened at the start; `usage.last_used_at` of `GET /api/admin/api-keys` is `2026-12-28` instead of a timestamp.
+- The worker loops of the queue and of the Ming and Audio8 engines no longer hold the last request while they wait: its
+  text, reference recording and audio stayed in memory until the next request.
+- A `language` that OmniVoice does not know is no longer written to the log. The speech is the same: without a language.
+- Errors that nobody catches, in threads too, show type and place only (new version of `g3_debug.py`, which replaces the
+  hook of this server). The full text goes to `debug.log` while debug recording is on.
+
+### Fixed - Two recordings that start alike no longer share a voice (OmniVoice)
+
+- With the same `ref_text`, a `ref_audio` whose first 256 characters matched an earlier one (silence at the start) was
+  spoken with the voice of the earlier recording while that was cached. The whole recording counts now.
 
 ### Fixed - Deleting a voice also deletes its recording
 

@@ -526,136 +526,141 @@ class QueueService:
         await self._publish_state()
 
         while not self.store.worker_stop.is_set():
-            batch_items: list[BatchSynthesisItem] = []
-            current_batch: dict[str, Any] | None = None
-            involved_job_ids: list[str] = []
-            anchor_request: SpeechRequest | None = None
-
-            async with self.store.job_condition:
-                await self.store.job_condition.wait_for(
-                    lambda: self.store.worker_stop.is_set()
-                    or bool(self.store.waiting_requests)
-                    or any(
-                        self.store.request_states.get(job_id) and self.store.request_states[job_id].has_pending_sentences()
-                        for job_id in self.store.active_request_ids
-                    )
-                )
-                if self.store.worker_stop.is_set():
-                    break
-
-                self._promote_waiting_locked()
-                self._settle_cancelled_active_locked()
-                # Coalescing window: until the batch is full or batch_wait_ms after the oldest new request arrived.
-                # A request that already waited through a running batch is past its window and starts at once.
-                remaining_s = self._batch_wait_remaining_s_locked()
-                while remaining_s > 0:
-                    try:
-                        await asyncio.wait_for(self.store.job_condition.wait(), timeout=remaining_s)
-                    except asyncio.TimeoutError:
-                        pass
-                    if self.store.worker_stop.is_set():
-                        break
-                    self._promote_waiting_locked()
-                    remaining_s = self._batch_wait_remaining_s_locked()
-                if self.store.worker_stop.is_set():
-                    break
-
-                batch_plan = self._build_batch_plan_locked()
-                if batch_plan:
-                    self._cancel_idle_trim()
-                    batch_items, current_batch, involved_job_ids = self._reserve_batch_locked(batch_plan)
-                if not batch_plan or not batch_items or current_batch is None:
-                    # Woken but nothing to plan (e.g. only a cancelled job whose first sentence is still in flight
-                    # elsewhere): wait for the next change instead of re-checking at once. wait_for() above returns
-                    # without yielding while its predicate holds, so a bare `continue` would starve the event loop.
-                    try:
-                        await asyncio.wait_for(self.store.job_condition.wait(), timeout=0.5)
-                    except asyncio.TimeoutError:
-                        pass
-                    continue
-
-                anchor_request = batch_items[0].request
-                self.store.current_batch = current_batch
-                self.store.worker_state = 'warming'
-                for job_id in involved_job_ids:
-                    job = self.store.jobs[job_id]
-                    if job.started_at is None:
-                        job.started_at = utcnow()
-                        job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
-                    if job.status not in {JobStatus.cancelling, JobStatus.cancelled}:
-                        target_model = job.request.model or self.store.active_model
-                        needs_warm = bool(target_model) and not self._is_resident(target_model)
-                        job.status = JobStatus.warming if needs_warm else JobStatus.running
-                    job.updated_at = utcnow()
-
-            await self._publish_state()
-
-            try:
-                model_used, warm_ms = await self.synthesizer.ensure_model(
-                    served_model(self.settings, anchor_request.model if anchor_request else None)
-                )
-                self.store.worker_state = 'running'
-                if self._can_use_native_streaming(batch_items):
-                    await self._process_native_streaming_batch(
-                        batch_items=batch_items,
-                        involved_job_ids=involved_job_ids,
-                        current_batch=current_batch,
-                        model_used=model_used,
-                        warm_ms=warm_ms,
-                    )
-                    await self._publish_state()
-                    continue
-                trim_idle = getattr(self.synthesizer, 'trim_idle', None)
-                if callable(trim_idle):
-                    # Trim once the queue runs empty instead of after every batch (8-11 ms per batch measured);
-                    # the next batch of a busy period reuses the cached blocks.
-                    results = await self.synthesizer.render_batch(batch_items, trim_after=False)
-                else:
-                    results = await self.synthesizer.render_batch(batch_items)
-            except Exception as exc:
-                async with self.store.job_condition:
-                    self.store.current_batch = None
-                    self.store.worker_state = 'idle'
-                    for job_id in involved_job_ids:
-                        job = self.store.jobs.get(job_id)
-                        if job is None:
-                            continue
-                        if job.cancel_requested:
-                            self._mark_cancelled_locked(job, 'Cancelled during synthesis.')
-                        else:
-                            self._fail_job_locked(job, str(exc))
-                    self._recompute_positions_locked()
-                    self.store.job_condition.notify_all()
-                await self._publish_state()
-                continue
-
-            async with self.store.job_condition:
-                self.store.current_batch = None
-                self.store.worker_state = 'idle'
-                self._mark_loaded_model_locked(model_used)
-                self.store.recent_batches.append({**current_batch, 'ended': time.monotonic()})
-
-                self._apply_batch_results_locked(involved_job_ids, batch_items, results, model_used, warm_ms)
-
-                self._recompute_positions_locked()
-                self.store.prune_terminal_jobs(
-                    retention_days=self.settings.retention_days,
-                    max_retained_jobs=self.settings.max_retained_jobs,
-                    max_retained_audio_bytes=int(getattr(self.settings, 'max_retained_audio_mb', 0) or 0) * 1024 * 1024,
-                )
-                self.store.job_condition.notify_all()
-                queue_idle = not self.store.waiting_requests and not any(
-                    self.store.request_states.get(job_id) and self.store.request_states[job_id].has_pending_sentences()
-                    for job_id in self.store.active_request_ids
-                )
-
-            await self._publish_state()
-            trim_idle = getattr(self.synthesizer, 'trim_idle', None)
-            if queue_idle and callable(trim_idle):
-                await self._trim_when_idle(trim_idle)
+            await self._render_next_batch()
 
         self.store.worker_state = 'stopped'
         await self._publish_state()
+
+    async def _render_next_batch(self) -> None:
+        """Wait for work and render one batch. A method of its own: its variables hold the texts and the audio of the
+        batch, in the loop they would stay in memory until the next request."""
+        batch_items: list[BatchSynthesisItem] = []
+        current_batch: dict[str, Any] | None = None
+        involved_job_ids: list[str] = []
+        anchor_request: SpeechRequest | None = None
+
+        async with self.store.job_condition:
+            await self.store.job_condition.wait_for(
+                lambda: self.store.worker_stop.is_set()
+                or bool(self.store.waiting_requests)
+                or any(
+                    self.store.request_states.get(job_id) and self.store.request_states[job_id].has_pending_sentences()
+                    for job_id in self.store.active_request_ids
+                )
+            )
+            if self.store.worker_stop.is_set():
+                return
+
+            self._promote_waiting_locked()
+            self._settle_cancelled_active_locked()
+            # Coalescing window: until the batch is full or batch_wait_ms after the oldest new request arrived.
+            # A request that already waited through a running batch is past its window and starts at once.
+            remaining_s = self._batch_wait_remaining_s_locked()
+            while remaining_s > 0:
+                try:
+                    await asyncio.wait_for(self.store.job_condition.wait(), timeout=remaining_s)
+                except asyncio.TimeoutError:
+                    pass
+                if self.store.worker_stop.is_set():
+                    break
+                self._promote_waiting_locked()
+                remaining_s = self._batch_wait_remaining_s_locked()
+            if self.store.worker_stop.is_set():
+                return
+
+            batch_plan = self._build_batch_plan_locked()
+            if batch_plan:
+                self._cancel_idle_trim()
+                batch_items, current_batch, involved_job_ids = self._reserve_batch_locked(batch_plan)
+            if not batch_plan or not batch_items or current_batch is None:
+                # Woken but nothing to plan (e.g. only a cancelled job whose first sentence is still in flight
+                # elsewhere): wait for the next change instead of re-checking at once. wait_for() above returns
+                # without yielding while its predicate holds, so a bare `return` would starve the event loop.
+                try:
+                    await asyncio.wait_for(self.store.job_condition.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+                return
+
+            anchor_request = batch_items[0].request
+            self.store.current_batch = current_batch
+            self.store.worker_state = 'warming'
+            for job_id in involved_job_ids:
+                job = self.store.jobs[job_id]
+                if job.started_at is None:
+                    job.started_at = utcnow()
+                    job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
+                if job.status not in {JobStatus.cancelling, JobStatus.cancelled}:
+                    target_model = job.request.model or self.store.active_model
+                    needs_warm = bool(target_model) and not self._is_resident(target_model)
+                    job.status = JobStatus.warming if needs_warm else JobStatus.running
+                job.updated_at = utcnow()
+
+        await self._publish_state()
+
+        try:
+            model_used, warm_ms = await self.synthesizer.ensure_model(
+                served_model(self.settings, anchor_request.model if anchor_request else None)
+            )
+            self.store.worker_state = 'running'
+            if self._can_use_native_streaming(batch_items):
+                await self._process_native_streaming_batch(
+                    batch_items=batch_items,
+                    involved_job_ids=involved_job_ids,
+                    current_batch=current_batch,
+                    model_used=model_used,
+                    warm_ms=warm_ms,
+                )
+                await self._publish_state()
+                return
+            trim_idle = getattr(self.synthesizer, 'trim_idle', None)
+            if callable(trim_idle):
+                # Trim once the queue runs empty instead of after every batch (8-11 ms per batch measured);
+                # the next batch of a busy period reuses the cached blocks.
+                results = await self.synthesizer.render_batch(batch_items, trim_after=False)
+            else:
+                results = await self.synthesizer.render_batch(batch_items)
+        except Exception as exc:
+            async with self.store.job_condition:
+                self.store.current_batch = None
+                self.store.worker_state = 'idle'
+                for job_id in involved_job_ids:
+                    job = self.store.jobs.get(job_id)
+                    if job is None:
+                        continue
+                    if job.cancel_requested:
+                        self._mark_cancelled_locked(job, 'Cancelled during synthesis.')
+                    else:
+                        self._fail_job_locked(job, str(exc))
+                self._recompute_positions_locked()
+                self.store.job_condition.notify_all()
+            await self._publish_state()
+            return
+
+        async with self.store.job_condition:
+            self.store.current_batch = None
+            self.store.worker_state = 'idle'
+            self._mark_loaded_model_locked(model_used)
+            self.store.recent_batches.append({**current_batch, 'ended': time.monotonic()})
+
+            self._apply_batch_results_locked(involved_job_ids, batch_items, results, model_used, warm_ms)
+
+            self._recompute_positions_locked()
+            self.store.prune_terminal_jobs(
+                retention_days=self.settings.retention_days,
+                max_retained_jobs=self.settings.max_retained_jobs,
+                max_retained_audio_bytes=int(getattr(self.settings, 'max_retained_audio_mb', 0) or 0) * 1024 * 1024,
+            )
+            self.store.job_condition.notify_all()
+            queue_idle = not self.store.waiting_requests and not any(
+                self.store.request_states.get(job_id) and self.store.request_states[job_id].has_pending_sentences()
+                for job_id in self.store.active_request_ids
+            )
+
+        await self._publish_state()
+        trim_idle = getattr(self.synthesizer, 'trim_idle', None)
+        if queue_idle and callable(trim_idle):
+            await self._trim_when_idle(trim_idle)
 
     def _apply_batch_results_locked(
         self,
@@ -1047,70 +1052,74 @@ class QueueService:
         await self._publish_state()
 
         while not self.store.worker_stop.is_set():
-            async with self.store.job_condition:
-                await self.store.job_condition.wait_for(
-                    lambda: self.store.worker_stop.is_set() or self._concurrent_dispatch_ready_locked()
-                )
+            await self._start_next_concurrent_batch()
+
+        self.store.worker_state = 'stopped'
+        await self._publish_state()
+
+    async def _start_next_concurrent_batch(self) -> None:
+        """Wait for work and start one batch. A method of its own for the same reason as _render_next_batch."""
+        async with self.store.job_condition:
+            await self.store.job_condition.wait_for(
+                lambda: self.store.worker_stop.is_set() or self._concurrent_dispatch_ready_locked()
+            )
+            if self.store.worker_stop.is_set():
+                return
+            self._promote_waiting_locked()
+            remaining_s = self._batch_wait_remaining_s_locked()
+            while remaining_s > 0:
+                try:
+                    await asyncio.wait_for(self.store.job_condition.wait(), timeout=remaining_s)
+                except asyncio.TimeoutError:
+                    pass
                 if self.store.worker_stop.is_set():
                     break
                 self._promote_waiting_locked()
                 remaining_s = self._batch_wait_remaining_s_locked()
-                while remaining_s > 0:
-                    try:
-                        await asyncio.wait_for(self.store.job_condition.wait(), timeout=remaining_s)
-                    except asyncio.TimeoutError:
-                        pass
-                    if self.store.worker_stop.is_set():
-                        break
-                    self._promote_waiting_locked()
-                    remaining_s = self._batch_wait_remaining_s_locked()
-                if self.store.worker_stop.is_set():
-                    break
+            if self.store.worker_stop.is_set():
+                return
 
-                batch_plan = self._build_concurrent_plan_locked()
-                if not batch_plan:
-                    continue
-                batch_items, current_batch, involved_job_ids = self._reserve_batch_locked(batch_plan)
-                if not batch_items or current_batch is None:
-                    continue
-                for item in batch_items:
-                    self._native_inflight.add((item.job_id, item.sentence_index))
-                self._running_batches[current_batch['batch_id']] = current_batch
-                self.store.current_batch = current_batch
-                resident = self._resident_models()
-                for job_id in involved_job_ids:
-                    job = self.store.jobs[job_id]
-                    if job.started_at is None:
-                        job.started_at = utcnow()
-                        job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
-                    if job.status not in {JobStatus.cancelling, JobStatus.cancelled, JobStatus.streaming}:
-                        target_model = job.request.model or self.store.active_model
-                        needs_warm = bool(target_model) and not self._is_resident(target_model, resident)
-                        job.status = JobStatus.warming if needs_warm else JobStatus.running
-                    job.updated_at = utcnow()
-                self.store.worker_state = 'running' if resident else 'warming'
-                anchor_model = batch_items[0].request.model
+            batch_plan = self._build_concurrent_plan_locked()
+            if not batch_plan:
+                return
+            batch_items, current_batch, involved_job_ids = self._reserve_batch_locked(batch_plan)
+            if not batch_items or current_batch is None:
+                return
+            for item in batch_items:
+                self._native_inflight.add((item.job_id, item.sentence_index))
+            self._running_batches[current_batch['batch_id']] = current_batch
+            self.store.current_batch = current_batch
+            resident = self._resident_models()
+            for job_id in involved_job_ids:
+                job = self.store.jobs[job_id]
+                if job.started_at is None:
+                    job.started_at = utcnow()
+                    job.metrics['queue_wait_ms'] = int((job.started_at - job.created_at).total_seconds() * 1000)
+                if job.status not in {JobStatus.cancelling, JobStatus.cancelled, JobStatus.streaming}:
+                    target_model = job.request.model or self.store.active_model
+                    needs_warm = bool(target_model) and not self._is_resident(target_model, resident)
+                    job.status = JobStatus.warming if needs_warm else JobStatus.running
+                job.updated_at = utcnow()
+            self.store.worker_state = 'running' if resident else 'warming'
+            anchor_model = batch_items[0].request.model
 
-            await self._publish_state()
-            try:
-                model_used, warm_ms = await self.synthesizer.ensure_model(served_model(self.settings, anchor_model))
-            except Exception as exc:
-                await self._end_concurrent_batch(batch_items, involved_job_ids, current_batch, '', {}, set(), exc)
-                continue
-            spawn_tracked_task(
-                self.store,
-                self._run_concurrent_batch(
-                    batch_items=batch_items,
-                    involved_job_ids=involved_job_ids,
-                    current_batch=current_batch,
-                    model_used=model_used,
-                    warm_ms=warm_ms,
-                ),
-                label=f'stream batch {current_batch["batch_id"]}',
-            )
-
-        self.store.worker_state = 'stopped'
         await self._publish_state()
+        try:
+            model_used, warm_ms = await self.synthesizer.ensure_model(served_model(self.settings, anchor_model))
+        except Exception as exc:
+            await self._end_concurrent_batch(batch_items, involved_job_ids, current_batch, '', {}, set(), exc)
+            return
+        spawn_tracked_task(
+            self.store,
+            self._run_concurrent_batch(
+                batch_items=batch_items,
+                involved_job_ids=involved_job_ids,
+                current_batch=current_batch,
+                model_used=model_used,
+                warm_ms=warm_ms,
+            ),
+            label=f'stream batch {current_batch["batch_id"]}',
+        )
 
     async def _run_concurrent_batch(
         self,

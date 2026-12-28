@@ -653,6 +653,7 @@ class MingEngine:
                 return
             ready['event'].set()
             while True:
+                tasks = rows = fn = box = None  # the last request would stay in memory while this loop waits
                 with self._cv:
                     while (not self._stop and not self._tasks and not self._pending and not self._rows
                            and self._vae_job is None):

@@ -950,6 +950,7 @@ export interface WhoAmI {
 export interface ApiKeyUsage {
   total_seconds_processed: number;
   request_count: number;
+  /** Only the day, "2026-12-28". */
   last_used_at: string | null;
 }
 

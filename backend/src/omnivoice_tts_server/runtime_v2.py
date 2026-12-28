@@ -1586,12 +1586,9 @@ class OmniVoiceSynthesizer:
         the other languages are a silent no-op. Only forward the flag when every item
         has a recognised language whose normaliser is importable.
         """
-        resolved = [resolve_omnivoice_language(self._normalize_language(item.request.language)) for item in items]
+        resolved = [self._normalize_language(item.request.language) for item in items]
         if any(code is None for code in resolved):
-            logger.info(
-                'normalize_text ignored: needs a language OmniVoice recognises per request (got %s)',
-                sorted({str(item.request.language) for item in items}),
-            )
+            logger.info('normalize_text ignored: needs a language OmniVoice recognises per request')
             return False
         if any(code in ('zh', 'en') for code in resolved) and importlib.util.find_spec('tn') is None:
             logger.info('normalize_text ignored: WeTextProcessing (tn) is not installed')
@@ -1623,9 +1620,9 @@ class OmniVoiceSynthesizer:
         value = (language or '').strip()
         if not value or value.lower() == 'auto':
             return None
-        # Translate curated UI labels (e.g. "Deutsch") to codes the model
-        # resolves; pass anything else through for OmniVoice to resolve itself.
-        return LANGUAGE_LABEL_TO_CODE.get(value.lower(), value)
+        # Translate curated UI labels (e.g. "Deutsch") to codes the model resolves. What OmniVoice does not know becomes
+        # None here as it would there, but OmniVoice writes the value of the request to the log.
+        return resolve_omnivoice_language(LANGUAGE_LABEL_TO_CODE.get(value.lower(), value))
 
     def _clone_prompt(self, request: SpeechRequest) -> Any:
         binding = request._voice_binding
@@ -1643,7 +1640,7 @@ class OmniVoiceSynthesizer:
             # Prefixed with the checkpoint: releasing one model drops only its prompts.
             key = self._prompt_cache_prefix() + '|' + hashlib.sha1(
                 '|'.join(
-                    [self._loaded_model_id or '', request.ref_audio[:256], ref_text, str(self._preprocess_prompt_enabled())]
+                    [self._loaded_model_id or '', request.ref_audio, ref_text, str(self._preprocess_prompt_enabled())]
                 ).encode('utf-8')
             ).hexdigest()
             cached = self.store.prompt_cache.get(key)

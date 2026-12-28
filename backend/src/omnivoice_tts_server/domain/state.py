@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -130,6 +130,14 @@ def clean_engine_seeds(value: Any) -> dict[str, int]:
     return cleaned
 
 
+def _parse_day(value: Any) -> date | None:
+    """Only the day of an ISO timestamp, in the server's time zone; a plain day (2026-12-28) stays as it is."""
+    parsed = _parse_iso(value)
+    if parsed is None:
+        return None
+    return parsed.date() if len(str(value)) == 10 else parsed.astimezone().date()
+
+
 def _parse_iso(value: Any) -> datetime | None:
     if not value:
         return None
@@ -148,7 +156,7 @@ class ApiKeyRecord:
     name: str
     key_hash: str
     created_at: datetime
-    last_used_at: datetime | None = None
+    last_used_at: date | None = None  # only the day: the time would tell about a single request
     disabled: bool = False
     alias: str = ""
     total_seconds_processed: float = 0.0
@@ -420,7 +428,7 @@ class InMemoryStore:
             name=item.get("name", "client"),
             key_hash=item["key_hash"],
             created_at=_parse_iso(item.get("created_at")) or utcnow(),
-            last_used_at=_parse_iso(usage.get("last_used_at")) or _parse_iso(item.get("last_used_at")),
+            last_used_at=_parse_day(usage.get("last_used_at")) or _parse_day(item.get("last_used_at")),
             disabled=item.get("disabled", False),
             alias=item.get("alias") or item.get("name") or "",
             total_seconds_processed=float(usage.get("total_seconds_processed") or 0.0),
@@ -703,7 +711,7 @@ class InMemoryStore:
                 return
             rec.total_seconds_processed = round(float(rec.total_seconds_processed) + float(audio_seconds or 0.0), 3)
             rec.request_count = int(rec.request_count) + 1
-            rec.last_used_at = utcnow()
+            rec.last_used_at = date.today()
             self._schedule_usage_flush()
 
     def _schedule_usage_flush(self) -> None:

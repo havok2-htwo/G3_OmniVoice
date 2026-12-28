@@ -172,10 +172,10 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
   certificate, mistyped setting), HTTP still runs. The log says `[G3_TLS] ERROR: HTTPS is NOT available`, and
   `GET /v1/tls` shows `enabled: false` with an `error` code. Clients that have used HTTPS before must report that and
   not fall back to HTTP on their own.
-- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries HTTPS again about every 30 s,
-  without a restart and without ever creating a certificate or CA on the way: it uses the certificate it has loaded, or
-  the files once they are restored. The log shows the fault and the recovery, not every attempt. Other faults need a
-  restart.
+- After `port_unavailable`, `listener_stopped`, `certificate_error` and `internal_error` the server tries HTTPS again
+  about every 30 s, without a restart and without ever creating a certificate or CA on the way: it uses the certificate
+  it has loaded, or the files once they are restored. The log shows the fault and the recovery, not every attempt.
+  `config_error` and `cryptography_missing` need a restart.
 - Monitor `GET /v1/tls` over HTTP and alert when `enabled` is not `true`. `/health` and systemd stay green when only
   HTTPS is down, and clients without a fallback then lose the service.
 - `curl` on Windows (Schannel) refuses the connection in spite of the right `--cacert`, because the CA has no revocation

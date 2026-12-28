@@ -856,8 +856,8 @@ holds public data only, `Cache-Control: no-store`. The same answer on both ports
 - Switched off: `{"schema": 1, "enabled": false}`. Switched on but not usable: the same plus `error`, one of
   `config_error`, `certificate_error`, `certificate_expired`, `cryptography_missing`, `port_unavailable`, `not_ready`
   (still being prepared, ask again), `listener_stopped`, `no_lifespan`, `internal_error`; the reason is in the server log.
-- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries again about every 30 s. The error
-  stays until HTTPS is back, then the answer is `enabled: true` as before. No new certificate or CA is created on the way.
+- After `port_unavailable`, `listener_stopped`, `certificate_error` and `internal_error` the server tries again about
+  every 30 s. The error stays until HTTPS is back, then the answer is `enabled: true` as before. No new certificate or CA is created on the way.
 - `certificate_expired`: `not_after` has passed by the server's clock. The HTTPS port still answers, but clients that
   check the certificate refuse it. The certificate is not renewed on its own.
 - For monitoring: ask this route over HTTP and alert when `enabled` is not `true`. `/health` says nothing about HTTPS.

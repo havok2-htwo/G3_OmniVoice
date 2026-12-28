@@ -6,8 +6,8 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ### Changed - HTTPS comes back by itself, the end of the certificate is checked daily (shared G3 module)
 
-- After `port_unavailable`, `listener_stopped` and `certificate_error` the server tries HTTPS again about every 30 s
-  instead of staying without it until the next restart. It never creates a certificate or CA on the way; only the first
+- After `port_unavailable`, `listener_stopped`, `certificate_error` and `internal_error` the server tries HTTPS again
+  about every 30 s instead of staying without it until the next restart. It never creates a certificate or CA on the way; only the first
   attempt after a start with an empty directory does. `GET /v1/tls` shows the error until HTTPS is back, the log only
   the changes. HTTP and the time a shutdown takes are unaffected.
 - The end of the certificate is checked once a day instead of only at the start: the log warns once a day from 60 days

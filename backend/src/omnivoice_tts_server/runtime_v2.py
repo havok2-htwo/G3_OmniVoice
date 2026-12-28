@@ -19,8 +19,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import wave
 from dataclasses import dataclass
 from types import MethodType
-from typing import Any
+from typing import Any, Callable
 
+from . import g3_debug
 from .audio8.variants import AUDIO8_VARIANTS
 from .config import Settings
 from .domain.models import METADATA_SECONDS_LIMITS, SpeechRequest, TaskType, bounded_metadata_seconds
@@ -492,6 +493,27 @@ class _ModelSlot:
         self.load_ms: int | None = None
 
 
+class RequestPrompts:
+    """Which cached voice prompts were made from what one request sent (its recording or its own transcript), and when
+    each was last used. They are dropped after 5 minutes; the prompt of a saved voice is never listed here."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_used: dict[str, float] = {}
+
+    def used(self, key: str) -> None:
+        """Call it after the prompt is in the cache: a prompt without a time would never be dropped."""
+        with self._lock:
+            self._last_used[key] = time.monotonic()
+
+    def drop(self, max_age_s: float, forget: Callable[[str], None]) -> None:
+        limit = time.monotonic() - max_age_s
+        with self._lock:
+            for key in [key for key, when in self._last_used.items() if when <= limit]:
+                forget(key)
+                del self._last_used[key]
+
+
 class OmniVoiceSynthesizer:
     def __init__(self, settings: Settings, store: InMemoryStore) -> None:
         self.settings = settings
@@ -500,6 +522,7 @@ class OmniVoiceSynthesizer:
         # One slot per resident checkpoint (checkpoint_key -> slot), for every entry of settings.loaded_models. Loads,
         # unloads and generates all run on the one GPU thread below, so a slot never changes under a running generate.
         self._slots: dict[str, _ModelSlot] = {}
+        self._request_prompts = RequestPrompts()
         # The slot the GPU thread works on right now (load, warmup, render); None between calls.
         self._current: _ModelSlot | None = None
         self._rendering_slot: _ModelSlot | None = None
@@ -1178,7 +1201,7 @@ class OmniVoiceSynthesizer:
                         self._model.generate(text=texts, language=[language] * rows)
             logger.info('warmup model_id=%s done', model_id)
         except Exception as exc:
-            logger.warning('warmup failed (non-critical): %s', exc)
+            logger.warning('warmup failed (non-critical): %s', g3_debug.describe(exc))
 
     def _warmup_voice_profile(self) -> VoiceProfileRecord | None:
         """The configured default voice when it can clone, else the first profile that can.
@@ -1543,8 +1566,8 @@ class OmniVoiceSynthesizer:
         for key in METADATA_SECONDS_LIMITS:
             try:
                 value = bounded_metadata_seconds(key, metadata.get(key))
-            except ValueError as exc:
-                logger.warning('%s ignored: %s', key, exc)
+            except ValueError:
+                logger.warning('%s ignored: not a number in the allowed range', key)
                 continue
             if value is not None:
                 result[key] = value
@@ -1625,6 +1648,7 @@ class OmniVoiceSynthesizer:
             ).hexdigest()
             cached = self.store.prompt_cache.get(key)
             if cached is not None:
+                self._request_prompts.used(key)
                 return cached
             if hasattr(self._model, 'create_voice_clone_prompt'):
                 prompt = self._model.create_voice_clone_prompt(
@@ -1635,6 +1659,7 @@ class OmniVoiceSynthesizer:
                 if isinstance(prompt, list):
                     prompt = prompt[0]
                 self.store.prompt_cache[key] = prompt
+                self._request_prompts.used(key)
                 return prompt
             return {'ref_audio': request.ref_audio, 'ref_text': ref_text}
 
@@ -1642,8 +1667,11 @@ class OmniVoiceSynthesizer:
 
     def _clone_prompt_from_profile(self, profile: VoiceProfileRecord, *, ref_text: str) -> Any:
         key = self._voice_prompt_cache_key(profile=profile, model_id=self._prompt_cache_prefix(), ref_text=ref_text)
+        from_request = ref_text != (profile.ref_text or '').strip()
         cached = self.store.prompt_cache.get(key)
         if cached is not None:
+            if from_request:
+                self._request_prompts.used(key)
             return cached
         audio = self._audio_bytes_to_prompt_audio(profile)
         if hasattr(self._model, 'create_voice_clone_prompt'):
@@ -1660,7 +1688,13 @@ class OmniVoiceSynthesizer:
         if current is not None and current.revision == profile.revision:
             # A snapshot rendered after a delete or replacement must not revive its stale prompt in the cache.
             self.store.prompt_cache[key] = prompt
+            if from_request:
+                self._request_prompts.used(key)
         return prompt
+
+    def prune_request_prompts(self, max_age_s: float) -> None:
+        """Drop the voice prompts made from request content that were not used for max_age_s; saved voices stay."""
+        self._request_prompts.drop(max_age_s, lambda key: self.store.prompt_cache.pop(key, None))
 
     def _prompt_cache_prefix(self) -> str:
         slot = self._view_slot()

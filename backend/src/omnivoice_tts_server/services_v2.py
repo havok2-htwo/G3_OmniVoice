@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from . import g3_debug
 from .config import Settings
 from .engines import served_model, switcher_for
 from .model_routing import model_setting
@@ -73,10 +74,26 @@ def spawn_tracked_task(store: InMemoryStore, coro: Any, *, label: str) -> 'async
             return
         exc = done.exception()
         if exc is not None:
-            logger.error('background task %s failed: %s', label, exc, exc_info=exc)
+            logger.error('background task %s failed: %s', label, g3_debug.describe(exc), exc_info=exc)
 
     task.add_done_callback(_on_done)
     return task
+
+
+# Stands in for the error of a single benchmark request once its texts are deleted: errors can quote the input.
+DELETED_ERROR_TEXT = 'Failed. The details were deleted after 5 minutes.'
+
+
+def _runs_to_forget(runs: dict[str, Any], max_age_s: float) -> list[dict[str, Any]]:
+    """Benchmark runs that ended more than max_age_s ago and still hold texts. A running one has no 'ended'."""
+    limit = time.monotonic() - max_age_s
+    due = [
+        run for run in runs.values()
+        if run.get('ended') is not None and run['ended'] <= limit and not run.get('texts_deleted')
+    ]
+    for run in due:
+        run['texts_deleted'] = True
+    return due
 
 
 class QueueSaturatedError(RuntimeError):
@@ -616,7 +633,7 @@ class QueueService:
                 self.store.current_batch = None
                 self.store.worker_state = 'idle'
                 self._mark_loaded_model_locked(model_used)
-                self.store.recent_batches.append(current_batch)
+                self.store.recent_batches.append({**current_batch, 'ended': time.monotonic()})
 
                 self._apply_batch_results_locked(involved_job_ids, batch_items, results, model_used, warm_ms)
 
@@ -798,7 +815,7 @@ class QueueService:
             self.store.current_batch = None
             self.store.worker_state = 'idle'
             self._mark_loaded_model_locked(model_used)
-            self.store.recent_batches.append(current_batch)
+            self.store.recent_batches.append({**current_batch, 'ended': time.monotonic()})
 
             for item in batch_items:
                 job = self.store.jobs.get(item.job_id)
@@ -1010,7 +1027,7 @@ class QueueService:
             try:
                 cancel_job(job_id)
             except Exception as exc:
-                logger.warning('cancelling engine rows of %s failed: %s', job_id, exc)
+                logger.warning('cancelling engine rows of %s failed: %s', job_id, g3_debug.describe(exc))
 
     def _concurrent_cancel_locked(self, job: JobRecord) -> None:
         """A cancel in concurrent mode: stop the job's engine rows; with none rendering, the job ends now (no batch
@@ -1161,7 +1178,7 @@ class QueueService:
             error = RuntimeError('Synthesis was interrupted (server shutdown).')
             raise
         except Exception as exc:
-            logger.warning('native stream batch %s failed: %s', batch_id, exc)
+            logger.warning('native stream batch %s failed: %s', batch_id, g3_debug.describe(exc))
             error = exc
         finally:
             await self._end_concurrent_batch(
@@ -1192,7 +1209,7 @@ class QueueService:
             self._refresh_running_batches_locked()
             if model_used:
                 self._mark_loaded_model_locked(model_used)
-            self.store.recent_batches.append(current_batch)
+            self.store.recent_batches.append({**current_batch, 'ended': time.monotonic()})
 
             for item in batch_items:
                 if settled and (item.job_id, item.sentence_index) in settled:
@@ -1582,6 +1599,7 @@ class QueueService:
         del combined_pcm
         job.content_type = 'audio/wav'
         job.completed_at = utcnow()
+        job.ended = time.monotonic()
         job.updated_at = job.completed_at
         job.status = JobStatus.completed
         job.error_message = None
@@ -1598,6 +1616,7 @@ class QueueService:
         self.store.total_audio_seconds += duration_ms / 1000.0
         if job.api_key_id:
             self.store.record_api_key_usage(job.api_key_id, duration_ms / 1000.0)
+        self._record_ended_job(job)
         self.store.completed_job_metrics.append(job.metrics.copy())
         self.store.audio_output_events.append((time.monotonic(), duration_ms / 1000.0))
         if job.metrics.get('ttfa_ms') is not None:
@@ -1622,6 +1641,18 @@ class QueueService:
             )
             job.end_stream()
 
+    @staticmethod
+    def _record_ended_job(job: JobRecord) -> None:
+        """The finished request in debug.log; nothing is written while debug is off."""
+        if not g3_debug.is_on():
+            return
+        request = job.request
+        g3_debug.write(
+            'job', job_id=job.job_id, status=job.status.value, source=job.owner_scope, model=job.model_used or request.model,
+            voice=request.voice, language=request.language, text=request.input, spoken_text=job.spoken_text,
+            ref_text=request.ref_text, error=job.error_message, metrics=dict(job.metrics),
+        )
+
     def _fail_job_locked(self, job: JobRecord, message: str) -> None:
         now = utcnow()
         if job.status != JobStatus.failed:
@@ -1629,10 +1660,12 @@ class QueueService:
         job.status = JobStatus.failed
         job.error_message = message
         job.completed_at = now
+        job.ended = time.monotonic()
         job.updated_at = now
         job.final_audio = None
         job.content_type = None
         job.pcm_parts = []
+        self._record_ended_job(job)
         job.request._voice_binding = None
         self.store.request_states.pop(job.job_id, None)
         if job.job_id in self.store.active_request_ids:
@@ -1648,11 +1681,13 @@ class QueueService:
         job.cancel_requested = True
         job.status = JobStatus.cancelled
         job.completed_at = now
+        job.ended = time.monotonic()
         job.updated_at = now
         job.queue_position = 0
         job.eta_ms = 0
         job.error_message = message
         job.pcm_parts = []
+        self._record_ended_job(job)
         job.request._voice_binding = None
         self.store.request_states.pop(job.job_id, None)
         if job.job_id in self.store.active_request_ids:
@@ -2054,6 +2089,14 @@ class BenchmarkService:
         for run_id, _ in ordered[: len(runs) - cap]:
             runs.pop(run_id, None)
 
+    def forget_texts(self, max_age_s: float) -> None:
+        """Delete the texts of runs that ended more than max_age_s ago; the numbers stay."""
+        for run in _runs_to_forget(self.store.benchmark_runs, max_age_s):
+            for item in run['results']:
+                item.text_preview = None
+                if item.error_message:
+                    item.error_message = DELETED_ERROR_TEXT
+
     async def list_runs(self) -> list[BenchmarkRunResponse]:
         cap = max(1, int(getattr(self.settings, 'max_retained_benchmark_runs', 25)))
         ordered = sorted(self.store.benchmark_runs.values(), key=lambda item: item['created_at'], reverse=True)
@@ -2072,6 +2115,7 @@ class BenchmarkService:
             run['error_message'] = str(exc)
         finally:
             run['completed_at'] = utcnow()
+            run['ended'] = time.monotonic()
             await self.events.publish('dashboard.snapshot', {'reason': 'benchmark.completed', 'run_id': run['run_id']})
 
     async def _execute_payload(self, run: dict[str, Any], payload: BenchmarkRunCreateRequest) -> None:
@@ -2520,6 +2564,7 @@ class WerBenchmarkService:
         if run['status'] == 'running':
             run['status'] = 'cancelled'
             run['completed_at'] = utcnow()
+            run['ended'] = time.monotonic()
         await self.events.publish('dashboard.snapshot', {'reason': 'wer_benchmark.cancelled', 'run_id': run_id})
         return self._to_response(run)
 
@@ -2569,6 +2614,17 @@ class WerBenchmarkService:
         self._tasks[run_id] = spawn_tracked_task(self.store, self._execute_run(run, payload), label=f'wer:{run_id}')
         return self._to_response(run)
 
+    def forget_texts(self, max_age_s: float) -> None:
+        """Delete the sentences and transcripts of runs that ended more than max_age_s ago, and sentence sets not used
+        for as long. The numbers (leaderboard, WER per sample) stay."""
+        for run in _runs_to_forget(self.store.wer_benchmark_runs, max_age_s):
+            for item in run['results']:
+                item.source_text = ''
+                item.transcript = item.normalized_source = item.normalized_transcript = None
+                if item.error_message:
+                    item.error_message = DELETED_ERROR_TEXT
+        g3_debug.drop_ended(self.store.wer_sentence_cache, lambda entry: entry.get('used'), max_age_s)
+
     async def list_runs(self) -> list[WerBenchmarkRunResponse]:
         return [
             self._to_response(run, include_results=False)
@@ -2599,6 +2655,7 @@ class WerBenchmarkService:
             run['error_message'] = str(exc)
         finally:
             run['completed_at'] = utcnow()
+            run['ended'] = time.monotonic()
             self._tasks.pop(run['run_id'], None)
             await self.events.publish('dashboard.snapshot', {'reason': 'wer_benchmark.completed', 'run_id': run['run_id']})
 
@@ -3012,6 +3069,7 @@ class WerBenchmarkService:
                 return None
             seen.add(sentence_key)
         cached['last_used_at'] = utcnow()
+        cached['used'] = time.monotonic()
         cached['hits'] = int(cached.get('hits') or 0) + 1
         return list(sentences)
 
@@ -3021,6 +3079,7 @@ class WerBenchmarkService:
             'fallback_count': int(fallback_count),
             'created_at': utcnow(),
             'last_used_at': utcnow(),
+            'used': time.monotonic(),
             'hits': 0,
         }
         if len(self.store.wer_sentence_cache) <= 16:

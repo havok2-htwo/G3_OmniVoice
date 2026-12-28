@@ -120,7 +120,7 @@ ENABLE_FLASHINFER=false docker compose up -d --build  # image without FlashInfer
 
 - Host: Docker Engine + Compose v2 (>= 2.24.0) and the NVIDIA Container Toolkit.
 - Port 8091, project `g3-omnivoice`, container `g3-omnivoice`; named volumes for `/app/models` (model weights,
-  Hugging Face cache) and `/app/data` (runtime settings, admin users, API key hashes, voice profiles, history).
+  Hugging Face cache) and `/app/data` (runtime settings, admin users, API key hashes, voice profiles, finetune data).
 - The first start downloads `k2-fsa/OmniVoice` (~3 GB) and warms it up, so the healthcheck (`/openapi.json`) allows
   30 minutes. Ming, Audio8 and Phonon weights are downloaded from the admin UI or copied into the models volume.
 - HTTPS: put `G3_TLS_ENABLED=1` and `G3_TLS_NAMES=<IP or name of the Docker host>` into `.env` and publish the port with
@@ -189,6 +189,18 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
 - Admin UI: use one of the two addresses per browser. After a login over HTTPS browsers refuse the session cookie of the
   HTTP address on the same host until you log out there.
 
+## Data Retention And Debug Recording
+
+Normally the server keeps details of a single request (text, audio, reference recording, sender) for 5 minutes at most,
+in memory only, and writes none of them to disk or to the log. A finished job can be fetched for 285 s. Benchmark runs
+keep their numbers, not their texts. Voices, settings, users, keys with their totals and finetune data stay until you
+delete them.
+
+To look for a fault, switch on **Debug recording** on the Settings tab for 1, 8 or 24 hours or until you switch it off.
+Only then does the server write requests, with texts and IP addresses, to `data/debug.log`, and finished jobs stay in
+memory up to `retention_days` (default 7) and the limits by number and size. A banner on every admin page says so.
+Switching it off, or its end, deletes the recording. The switch survives a restart (`data/debug.json`).
+
 ## Frontend Dev
 
 ```powershell
@@ -211,7 +223,7 @@ prints one hash per file.
   Loaded/Default, per-model overrides, apply bar) and the header helpers `servedStateBadge` / `servedModelsChip`;
   each repo maps its API into the component's types with a small adapter in repo code
 - `frontend/src/TlsPanel.tsx`: the panel "HTTPS access" on the API keys tab
-- backend `g3_gpu.py`, `g3_load.py`, `g3_tls.py`
+- backend `g3_debug.py`, `g3_gpu.py`, `g3_load.py`, `g3_tls.py`
 
 ## Backend Dev
 

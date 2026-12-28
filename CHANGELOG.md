@@ -4,6 +4,30 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - Details of single requests are kept for 5 minutes at most, longer only while debug recording is on
+
+- Finished, failed and cancelled jobs (text, spoken text, audio, reference recording) are forgotten at most 5 minutes
+  after they ended. `GET /v1/jobs/{job_id}/audio` and the admin job routes answer `404` from then on; plan with 285 s.
+  Waiting and running jobs are never touched. `retention_days` (default 7) only counts while debug recording is on;
+  the limits by number and size stay.
+- Benchmark and WER runs lose their sentences, transcripts and error texts 5 minutes after the end of the run. The
+  numbers, the seed leaderboard and the cases stay. Generated WER sentences are reused for 5 minutes after their last use.
+- The voice of a recording that was sent with a single request (`ref_audio`), or of a transcript of its own for a saved
+  voice, is dropped from the engine 5 minutes after its last use. Saved voices stay.
+- The log no longer has a line per request with the IP address, on both ports. Error lines and tracebacks show the type
+  and the place instead of the error text, which can quote the input. IP addresses of failed logins are forgotten after
+  the lock time of a minute.
+- New: debug recording, on the Settings tab and as `GET`/`PUT /api/admin/debug` (shared G3 module `g3_debug.py`), off by
+  default, for 1, 8 or 24 hours or until switched off. Only while it is on are requests written to `data/debug.log`
+  (mode 0600, 2 x 20 MB at most) and kept beyond the 5 minutes; every admin page says so. Switching it off or its end
+  deletes the recording. It survives a restart.
+- `g3_load.py` keeps a sender only as a hash with a random value per process start. `GET /v1/load` is unchanged.
+
+### Fixed - Deleting a voice also deletes its recording
+
+- `DELETE /api/admin/voices/{voice_id}` left `data/voices/<voice_id>.wav` behind. It now deletes this one file with the
+  voice. Files left over from earlier deletions are not touched.
+
 ### Fixed - A stop no longer hangs while a dashboard is open
 
 - An open admin dashboard is an endless stream, and the server waited for it until systemd killed the process after 90 s.

@@ -569,8 +569,12 @@ def test_a_file_that_cannot_be_removed_does_not_fail_the_delete(models_root, mon
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f'{voice_tag(voice_id)}.abc.npy').write_bytes(b'x')
 
+        unlink = Path.unlink
+
         def locked(self, missing_ok=False):
-            raise PermissionError('in use')
+            if self.suffix == '.npy':  # the codes; the voice's recording has its own rule (test_debug_retention.py)
+                raise PermissionError('in use')
+            unlink(self, missing_ok=missing_ok)
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, 'unlink', locked)

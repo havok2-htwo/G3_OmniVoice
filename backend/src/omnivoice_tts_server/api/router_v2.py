@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from .. import g3_debug
 from ..audio8.variants import AUDIO8_VARIANTS
 from ..audio8.voice_cache import remove_voice, voice_cache_folder
 from ..audio_export import (
@@ -2012,10 +2013,16 @@ async def delete_voice_profile(request: Request, voice_id: str) -> dict[str, boo
     store = request.app.state.store
     if voice_id not in store.voice_profiles:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Voice not found')
-    store.voice_profiles.pop(voice_id, None)
-    store.prompt_cache.clear()
     data_dir = request.app.state.settings.data_dir
-    store.save_voices(data_dir)
+    try:
+        store.delete_voice(voice_id, data_dir)
+    except OSError as exc:
+        logging.getLogger(__name__).error('deleting a voice failed: %s', g3_debug.describe(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail='The voice could not be deleted. Check the data folder on the server and try again.',
+        ) from exc
+    store.prompt_cache.clear()
     # Whichever engine runs now: the codes of a voice go with its profile.
     remove_voice(voice_cache_folder(data_dir), voice_id)
     await request.app.state.events.publish('dashboard.snapshot', {'reason': 'voice.deleted'})
@@ -2366,7 +2373,7 @@ def _stop_stream_feeder(task: asyncio.Task) -> None:
     if not task.done():
         task.cancel()
     elif not task.cancelled() and task.exception() is not None:
-        logging.getLogger(__name__).warning('Opus stream feeder failed: %r', task.exception())
+        logging.getLogger(__name__).warning('Opus stream feeder failed: %s', g3_debug.describe(task.exception()))
 
 
 async def _ogg_opus_body(request: Request, queue: QueueService, job: Any, session: OpusStreamSession) -> Any:

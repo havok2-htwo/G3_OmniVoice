@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .. import g3_debug
 from ..ming.streaming import MingStream as Audio8OnnxStream
 from ..ming.streaming import SilenceTrimmer, StreamResampler
 from .onnx_codec import StreamDecoder, cpu_session
@@ -436,7 +437,7 @@ class Audio8OnnxEngine:
             self._check_codes(codes)
             return codes
         except (OSError, ValueError) as exc:
-            logger.warning('Audio8: ignoring the unreadable voice cache %s: %s', path.name, exc)
+            logger.warning('Audio8: ignoring the unreadable voice cache %s: %s', path.name, g3_debug.describe(exc))
             return None
 
     def _write_codes(self, path: Path | None, codes: np.ndarray) -> None:
@@ -449,7 +450,7 @@ class Audio8OnnxEngine:
                 np.save(handle, codes.astype(np.uint16), allow_pickle=False)
             os.replace(temp, path)
         except OSError as exc:  # only a head start for the next process
-            logger.warning('Audio8: could not save the voice cache %s: %s', path.name, exc)
+            logger.warning('Audio8: could not save the voice cache %s: %s', path.name, g3_debug.describe(exc))
             temp.unlink(missing_ok=True)
 
     def _check_codes(self, codes: np.ndarray) -> None:

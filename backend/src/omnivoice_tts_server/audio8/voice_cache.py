@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Iterable
 
+from .. import g3_debug
+
 logger = logging.getLogger(__name__)
 
 VOICE_CACHE_FOLDER = 'audio8_onnx_voices'
@@ -33,7 +35,7 @@ def _remove(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
     except OSError as exc:  # the next load prunes it
-        logger.warning('Audio8: could not remove the voice cache %s: %s', path.name, exc)
+        logger.warning('Audio8: could not remove the voice cache %s: %s', path.name, g3_debug.describe(exc))
 
 
 def remove_voice(folder: Path, voice_id: str) -> None:

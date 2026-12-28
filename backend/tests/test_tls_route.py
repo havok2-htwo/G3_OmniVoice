@@ -204,3 +204,26 @@ def test_real_server_without_https_is_unchanged(tmp_path) -> None:
         assert not (server.data_dir / 'tls').exists()
         server.stop()
         assert 'G3_TLS' not in server.output()
+
+
+def test_real_server_writes_access_lines_only_to_the_debug_log_on_both_ports(tmp_path) -> None:
+    with running(tmp_path, G3_TLS_ENABLED='1') as (server, info):
+        plain, secure = server.clients(info)
+        with plain, secure:
+            for client in (plain, secure):
+                assert client.get('/v1/models').status_code == 200
+            admin_client(plain, secure)
+            log = server.data_dir / 'debug.log'
+            assert not log.exists()
+            assert secure.put('/api/admin/debug', json={'on': True, 'hours': 1}).json()['on'] is True
+            time.sleep(1.5)
+            for base in (plain, secure):
+                with httpx.Client(base_url=base.base_url, verify=False, trust_env=False) as fresh:
+                    assert fresh.get('/v1/voices?key=geheim').status_code == 200
+            lines = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+            access = [line for line in lines if line['kind'] == 'access' and line['path'] == '/v1/voices']
+            assert len(access) == 2 and all(line['client'].startswith('127.0.0.1') for line in access)
+            assert 'geheim' not in log.read_text(encoding='utf-8')
+            assert secure.put('/api/admin/debug', json={'on': False}).json()['on'] is False
+            assert not log.exists()
+    assert '"GET /' not in server.output() and '"PUT /' not in server.output()

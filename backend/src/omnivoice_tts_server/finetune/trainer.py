@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import g3_debug
 from ..config import Settings, save_runtime_settings
 from ..domain.state import InMemoryStore, new_id, utcnow
 from ..services_v2 import EventHub, spawn_tracked_task
@@ -227,7 +228,7 @@ class FinetuneTrainer:
         except Exception as exc:  # noqa: BLE001
             run['status'] = 'failed'
             run['error_message'] = str(exc)
-            logger.error('training run %s failed: %s', run_id, exc, exc_info=exc)
+            logger.error('training run %s failed: %s', run_id, g3_debug.describe(exc), exc_info=exc)
         finally:
             run['completed_at'] = utcnow()
             run['subprocess_pid'] = None

@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response, status
@@ -74,6 +75,15 @@ def record_login_failure(request: Request) -> None:
     with _login_lock:
         store = _login_failures(request)
         store.setdefault(_client_ip(request), deque(maxlen=LOGIN_MAX_FAILURES * 4)).append(time.monotonic())
+
+
+def prune_login_failures(state: Any) -> None:
+    """Forget the IP addresses whose last failed login is older than the window."""
+    limit = time.monotonic() - LOGIN_WINDOW_SECONDS
+    with _login_lock:
+        failures = getattr(state, 'login_failures', None) or {}
+        for client in [client for client, times in failures.items() if not times or times[-1] < limit]:
+            del failures[client]
 
 
 def clear_login_failures(request: Request) -> None:

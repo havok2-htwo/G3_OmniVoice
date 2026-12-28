@@ -1081,6 +1081,12 @@ GERMAN_NAME_NUMBER_PATTERN = js(
 _name_number_cache: tuple = (None, ())
 
 
+def forget_last_text() -> None:
+    """Drop the memo of the last text; the next call builds it again."""
+    global _name_number_cache
+    _name_number_cache = (None, ())
+
+
 def is_german_name_number_at(text: str, offset: int, match: str) -> bool:
     global _name_number_cache
     cached_text, spans = _name_number_cache

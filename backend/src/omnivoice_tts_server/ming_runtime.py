@@ -31,11 +31,13 @@ from typing import Any, AsyncIterator, Callable
 
 import numpy as np
 
+from . import g3_debug
 from .capacity import ming_capacity_profile
 from .config import Settings
 from .domain.state import InMemoryStore, VoiceProfileRecord
 from .engines import MING_BASE_ALIAS
 from .runtime_v2 import (
+    RequestPrompts,
     LANGUAGE_LABEL_TO_CODE,
     BatchSynthesisItem,
     BatchSynthesisResult,
@@ -197,6 +199,7 @@ class MingSynthesizer:
         self._warm_ms = 0
         self._voice_keys: set[str] = set()
         self._voice_lock = threading.Lock()
+        self._request_prompts = RequestPrompts()
         self._streams_lock = threading.Lock()
         self._job_streams: dict[str, set[Any]] = {}
         # Batches between taking the engine and submitting their rows (guarded by _streams_lock): free_memory must
@@ -270,7 +273,7 @@ class MingSynthesizer:
                 prompt = self._prompt_from_profile(engine, profile, profile.ref_text) if profile is not None else None
                 self._warmup_render(engine, prompt, MING_DEFAULT_LANGUAGE)
             except Exception as exc:  # noqa: BLE001 - only a head start
-                logger.warning('%s: load warmup failed (non-critical): %s', self.engine_id, exc)
+                logger.warning('%s: load warmup failed (non-critical): %s', self.engine_id, g3_debug.describe(exc))
             self._warm_ms = int((time.perf_counter() - started) * 1000)
             stats = engine.stats() if hasattr(engine, 'stats') else {}
             logger.info(
@@ -346,7 +349,7 @@ class MingSynthesizer:
         try:
             await asyncio.to_thread(run)
         except Exception as exc:  # noqa: BLE001
-            logger.warning('%s warmup failed (non-critical): %s', self.engine_id, exc)
+            logger.warning('%s warmup failed (non-critical): %s', self.engine_id, g3_debug.describe(exc))
         return self.base_alias, load_ms + int((time.perf_counter() - started) * 1000)
 
     def _close_sync(self, *, only_if_idle: bool = False) -> bool:
@@ -513,7 +516,21 @@ class MingSynthesizer:
                 pass
             with self._voice_lock:
                 self._voice_keys.discard(key)
+        elif ref_text != (profile.ref_text or '').strip():
+            self._request_prompts.used(key)
         return prompt
+
+    def prune_request_prompts(self, max_age_s: float) -> None:
+        """Drop the voice prompts made from request content that were not used for max_age_s; saved voices stay. A row
+        that renders right now keeps its own reference to the prompt."""
+        def forget(key: str) -> None:
+            engine = self._engine
+            if engine is not None:
+                engine.drop_voice(key)
+            with self._voice_lock:
+                self._voice_keys.discard(key)
+
+        self._request_prompts.drop(max_age_s, forget)
 
     def _prompt_for(self, engine: Any, request: Any) -> Any:
         """The engine voice prompt of a request, or None for plain (uncloned) synthesis."""
@@ -532,7 +549,9 @@ class MingSynthesizer:
             self._sync_voice_cache(engine)
             raw = _ref_audio_bytes(ref_audio)
             key = '|'.join([self.engine_id, self.model_id, 'inline', hashlib.sha1(raw).hexdigest(), ref_text])
-            return self._voice_prompt(engine, key, raw, ref_text)
+            prompt = self._voice_prompt(engine, key, raw, ref_text)
+            self._request_prompts.used(key)
+            return prompt
         return None
 
     # -- rendering -------------------------------------------------------------------------------------------------
@@ -565,7 +584,7 @@ class MingSynthesizer:
                     stream = self._submit_row(engine, item)
                 except Exception as exc:  # noqa: BLE001 - reported for this item only
                     logger.warning('%s: sentence %s:%s rejected: %s', self.engine_id, item.job_id, item.sentence_index,
-                                   exc)
+                                   g3_debug.describe(exc))
                     streams.append(exc)
                     continue
                 streams.append(stream)

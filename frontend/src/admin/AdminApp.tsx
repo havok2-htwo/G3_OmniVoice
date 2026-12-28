@@ -71,6 +71,7 @@ import { TrainingPanel } from "./TrainingPanel";
 import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
 import { PerfPanel, clearPerfHistory, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
 import { TlsPanel } from "../TlsPanel";
+import { DebugBanner, DebugPanel, useDebugState } from "../DebugPanel";
 import { ToastHost, toast } from "../Toasts";
 import { AdminHeader, AuthFrame, TabBar, gpuChipText, useHashTab, type StateBadge } from "../AdminChrome";
 import { ServedModelsPanel, servedModelsChip, servedStateBadge, type ServedEntry } from "../ServedModelsPanel";
@@ -364,6 +365,7 @@ export function AdminApp() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [snapshotError, setSnapshotError] = useState("");
   const [liveReconnecting, setLiveReconnecting] = useState(false);
+  const [debugState, setDebugState] = useDebugState(Boolean(adminKey) && !mustChange);
   const [setupPending, setSetupPending] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [pwError, setPwError] = useState("");
@@ -2302,6 +2304,8 @@ export function AdminApp() {
         </fieldset>
       </section>
 
+      <DebugPanel debug={debugState} onChange={setDebugState} />
+
       <div className={`save-bar ${settingsDirty.length ? "dirty" : ""}`} role="region" aria-label="Unsaved settings">
         <span className="save-bar-text">
           {settingsDirty.length
@@ -2480,17 +2484,23 @@ export function AdminApp() {
                       <span className={`badge ${item.success ? "warn" : "danger"}`}>{item.success ? `WER ${formatPercent(item.wer)}` : "Failed"}</span>
                     </div>
                     <p className="hint">TTS {formatMs(item.synthesis_ms)} · ASR {formatMs(item.transcription_ms)} · total {formatMs(item.total_ms)}</p>
-                    <p><span className="card-label">Reference</span> {item.source_text}</p>
-                    <p><span className="card-label">Whisper</span> {item.transcript || item.error_message || "—"}</p>
-                    <div className="button-row">
-                      <button className="secondary-button small-button" type="button" disabled={!item.job_id} onClick={() => item.job_id && void handleLoadJobAudio(item.job_id)}>Load MP3</button>
-                      {item.job_id && jobAudioUrls[item.job_id] ? (
-                        <>
-                          <audio controls src={jobAudioUrls[item.job_id]} />
-                          <a className="button-link secondary small-button" href={jobAudioUrls[item.job_id]} download={`${item.job_id}.mp3`}>Download</a>
-                        </>
-                      ) : null}
-                    </div>
+                    {item.source_text ? (
+                      <>
+                        <p><span className="card-label">Reference</span> {item.source_text}</p>
+                        <p><span className="card-label">Whisper</span> {item.transcript || item.error_message || "—"}</p>
+                      </>
+                    ) : <p className="hint">The texts and the audio were deleted 5 minutes after the run. The numbers stay.</p>}
+                    {item.source_text ? (
+                      <div className="button-row">
+                        <button className="secondary-button small-button" type="button" disabled={!item.job_id} onClick={() => item.job_id && void handleLoadJobAudio(item.job_id)}>Load MP3</button>
+                        {item.job_id && jobAudioUrls[item.job_id] ? (
+                          <>
+                            <audio controls src={jobAudioUrls[item.job_id]} />
+                            <a className="button-link secondary small-button" href={jobAudioUrls[item.job_id]} download={`${item.job_id}.mp3`}>Download</a>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -2510,7 +2520,7 @@ export function AdminApp() {
     <section className="panel" aria-labelledby="history-title">
       <div className="panel-head">
         <h2 id="history-title">History</h2>
-        <p className="hint">The 24 latest jobs (updates live). Finished audio is kept for a while and can be played here.</p>
+        <p className="hint">{debugState?.on ? "The 24 latest jobs (updates live). Finished ones stay longer while debug is on." : "Shows the last 5 minutes."} Finished audio can be played here.</p>
       </div>
       <div className="table-wrap">
         <table>
@@ -2542,7 +2552,7 @@ export function AdminApp() {
                 </td>
               </tr>
             ))}
-            {!snapshot.jobs.length ? <tr><td colSpan={7} className="empty">No jobs yet. Run a test on the Playground tab or send a request to /v1/audio/speech.</td></tr> : null}
+            {!snapshot.jobs.length ? <tr><td colSpan={7} className="empty">No jobs{debugState?.on ? " yet" : " in the last 5 minutes"}. Run a test on the Playground tab or send a request to /v1/audio/speech.</td></tr> : null}
           </tbody>
         </table>
       </div>
@@ -2615,6 +2625,7 @@ export function AdminApp() {
           onSelect={setAdminTab}
         />
 
+        <DebugBanner debug={debugState} />
         {liveReconnecting ? <div className="banner warn" role="status">Live updates reconnecting…</div> : null}
 
         <main className="tab-panel" role="tabpanel" id={`panel-${adminTab}`} aria-labelledby={`tab-${adminTab}`}>

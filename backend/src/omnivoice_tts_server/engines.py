@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, get_args
 
+from . import g3_debug
 from .audio8.variants import AUDIO8_VARIANTS
 from .config import (
     ENGINE_TUNED_FIELDS,
@@ -765,7 +766,7 @@ class EngineSwitcher:
             try:
                 seed_voice_presets(store, settings.data_dir)
             except (OSError, ValueError) as exc:
-                logger.warning('voice presets not seeded: %s', exc)
+                logger.warning('voice presets not seeded: %s', g3_debug.describe(exc))
             self.voice_profiles_active = True
         elif not wanted and self.voice_profiles_active:
             store.save_voices(settings.data_dir)
@@ -920,7 +921,7 @@ class EngineSwitcher:
                 try:
                     await queue.start_worker()
                 except Exception as exc:  # noqa: BLE001
-                    logger.exception('engine switch: worker restart failed: %s', exc)
+                    logger.exception('engine switch: worker restart failed')
             try:
                 save_runtime_settings(settings)
             except Exception as exc:  # noqa: BLE001

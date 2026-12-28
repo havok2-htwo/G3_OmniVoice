@@ -489,6 +489,10 @@ GET /v1/jobs/{job_id}/audio?format=mp3
 GET /v1/jobs/{job_id}/audio?format=opus&opus_bitrate=64
 ```
 
+A finished job and its audio can be fetched for 285 s after it ended. At 5 minutes
+they are gone and the answer is `404` (later only while debug recording is on, see
+`PUT /api/admin/debug`).
+
 Finished audio stays in memory up to `max_retained_audio_mb` (default 256 MB,
 `OMNIVOICE_TTS_MAX_RETAINED_AUDIO_MB`). Above it the least recently used jobs
 lose their audio and the download returns `410 Gone`; the job itself stays listed.
@@ -822,6 +826,16 @@ the configured Whisper server. It returns:
 { "transcription": "..." }
 ```
 
+### Debug Recording
+
+```http
+GET /api/admin/debug
+PUT /api/admin/debug
+```
+
+`{"on": true, "hours": 1}` (1, 8, 24 or `null` = until switched off) records requests to `data/debug.log`;
+`{"on": false}` switches it off and deletes the recording. Details: `API_DOCUMENTATION.md`.
+
 ### Traffic Benchmark
 
 ```http
@@ -858,7 +872,8 @@ Traffic benchmark request:
 
 `mode="iterations"` uses `iterations`, `warmup_iterations` and
 `parallel_requests` instead of random traffic arrivals. Results include TTFA min,
-p50, p95, p99, max, queue wait and realtime metrics.
+p50, p95, p99, max, queue wait and realtime metrics. The texts of a benchmark or WER
+run are deleted 5 minutes after its end, the numbers stay.
 
 ### WER Benchmark
 

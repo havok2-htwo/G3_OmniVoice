@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from .. import g3_debug
 from ..audio8.variants import AUDIO8_VARIANTS
 from ..passwords import build_pbkdf2_hash, verify_pbkdf2_hash
 from .models import JobStatus, SpeechRequest
@@ -272,6 +274,9 @@ class JobRecord:
     started_at: datetime | None = None
     first_audio_at: datetime | None = None
     completed_at: datetime | None = None
+    # time.monotonic() of the end (completed, failed or cancelled); None while the job waits or runs. The 5-minute
+    # limit counts from here (InMemoryStore.drop_ended_jobs).
+    ended: float | None = None
     error_message: str | None = None
     model_used: str | None = None
     final_audio: bytes | None = None
@@ -792,6 +797,18 @@ class InMemoryStore:
                 }
             _json_dump(voices_path, payload)
 
+    def delete_voice(self, voice_id: str, data_dir: Path) -> None:
+        """Remove a saved voice together with its recording, and nothing else in the folder. When a file cannot be
+        changed (OSError) the voice stays listed, so the call can be repeated."""
+        with self.file_lock:
+            (data_dir / "voices" / f"{voice_id}.wav").unlink(missing_ok=True)
+            profile = self.voice_profiles.pop(voice_id)
+            try:
+                self.save_voices(data_dir)
+            except OSError:
+                self.voice_profiles[voice_id] = profile
+                raise
+
     def queue_depth(self) -> int:
         return len(self.waiting_requests)
 
@@ -808,6 +825,17 @@ class InMemoryStore:
         if position <= 0:
             return 0
         return position * (900 + min(text_length * 10, 2800))
+
+    def drop_ended_jobs(self, max_age_s: float) -> int:
+        """Forget the jobs that ended more than max_age_s ago (text, audio, reference recording). Waiting and
+        running jobs have no end and stay. Same calling rules as prune_terminal_jobs()."""
+        return g3_debug.drop_ended(self.jobs, lambda job: job.ended, max_age_s)
+
+    def drop_old_measurements(self, max_age_s: float) -> None:
+        """Forget batches (job ids, voices) and live output samples older than max_age_s."""
+        g3_debug.drop_ended(self.recent_batches, lambda batch: batch.get('ended'), max_age_s)
+        for events in (self.audio_output_events, self.ttfa_events):
+            g3_debug.drop_ended(events, lambda event: event[0], max_age_s)
 
     def prune_terminal_jobs(
         self,

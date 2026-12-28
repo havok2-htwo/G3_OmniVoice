@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import g3_debug
 from .api.router_v2 import router as api_router
 from .capacity import capacity_summary
 from .config import Settings, get_settings, snapshot_engine_fields
@@ -33,7 +34,7 @@ from .g3_tls import add_tls_route
 from .model_routing import ModelNotLoadedError
 from .presets import FIRST_START_PRESET, apply_first_start_preset
 from .runtime_v2 import build_synthesizer
-from .security import authorize_api_key
+from .security import authorize_api_key, prune_login_failures, require_admin
 from .services_v2 import (
     BenchmarkService,
     EventHub,
@@ -43,6 +44,7 @@ from .services_v2 import (
     WerBenchmarkService,
     spawn_tracked_task,
 )
+from .text_optimizer.de import forget_last_text
 from .voice_presets import seed_voice_presets
 
 logger = logging.getLogger('omnivoice_tts_server')
@@ -127,6 +129,29 @@ LOAD_METERED_PATHS = (
 )
 
 
+# What the admin page says about debug recording: what debug.log and the memory hold while it is on.
+DEBUG_RECORDS = (
+    'the texts to speak and reference transcripts, sender (IP address), voices, times and error messages; '
+    'finished jobs keep their audio in memory until the retention limits'
+)
+
+
+async def _forget_old_requests(app: FastAPI, max_age_s: float) -> None:
+    """Debug off: forget what single requests left in memory longer than max_age_s ago. Runs in the event loop, which
+    owns the jobs and runs. Saved voices, settings, keys and finetune data are not touched."""
+    state = app.state
+    async with state.store.job_condition:
+        state.store.drop_ended_jobs(max_age_s)
+        state.store.drop_old_measurements(max_age_s)
+    state.benchmark_service.forget_texts(max_age_s)
+    state.wer_benchmark_service.forget_texts(max_age_s)
+    forget_last_text()
+    # Phonon and the mock keep no voice prompts.
+    prune_prompts = getattr(state.synthesizer, 'prune_request_prompts', None)
+    if callable(prune_prompts):
+        prune_prompts(max_age_s)
+
+
 def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
@@ -167,7 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 seed_voice_presets(store, settings.data_dir)
             except (OSError, ValueError) as exc:
-                logger.warning('voice presets not seeded: %s', exc)
+                logger.warning('voice presets not seeded: %s', g3_debug.describe(exc))
         # Re-seed the model list with any promoted custom finetune checkpoints so they are
         # selectable and the existing model-ops endpoints can load them (OmniVoice ids only).
         seed_supported_models(settings)
@@ -235,7 +260,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def _job_reaper() -> None:
             # Backstop for the per-batch prune: evicts terminal jobs even while idle so
-            # store.jobs / final_audio never grow unbounded (retention_days is enforced here).
+            # store.jobs / final_audio never grow unbounded. retention_days only matters while debug is on: with
+            # debug off finished jobs are gone after 5 minutes (_forget_old_requests).
             while True:
                 await asyncio.sleep(120)
                 async with store.job_condition:
@@ -248,6 +274,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     logger.info('job reaper evicted %s terminal jobs', removed)
 
         spawn_tracked_task(store, _job_reaper(), label='job-reaper')
+
+        # Debug off (the default): nothing about single requests outlives 5 minutes. The module's thread calls every
+        # 10 s; the work itself runs in this loop, so start() and stop() must not block it.
+        loop = asyncio.get_running_loop()
+        g3_debug.configure(
+            settings.data_dir,
+            records=DEBUG_RECORDS,
+            prune=[lambda age: asyncio.run_coroutine_threadsafe(_forget_old_requests(app, age), loop).result(10)],
+            always=[lambda: prune_login_failures(app.state)],
+        )
+        await asyncio.to_thread(g3_debug.start)
 
         # Pre-load the configured models at startup (default first) so the first real request is never cold.
         # Also primes torch.compile / Triton kernel cache via a warmup inference pass per model.
@@ -279,6 +316,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Only when the profiles are loaded: saving an empty set (Phonon mode) would wipe voice_profiles.json.
             if engine_switcher.voice_profiles_active:
                 store.save_voices(settings.data_dir)
+            await asyncio.to_thread(g3_debug.stop)
             logger.info('shutdown complete')
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
@@ -314,33 +352,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or request.headers.get('x-admin-key')
             or request.cookies.get('g3_omnivoice_session')
         ) else 'no'
-        logger.info(
-            'request start method=%s path=%s client=%s origin=%s auth=%s',
-            request.method,
-            request.url.path,
-            client,
-            origin,
-            auth,
-        )
         try:
             response = await call_next(request)
         except Exception:
+            # The route pattern, not the path: a path can hold the id of a job or a voice. The address is in debug.log.
+            route = getattr(request.scope.get('route'), 'path', '-')
             duration_ms = int((time.perf_counter() - started) * 1000)
-            logger.exception(
-                'request error method=%s path=%s client=%s duration_ms=%s',
-                request.method,
-                request.url.path,
-                client,
-                duration_ms,
+            logger.exception('request error method=%s route=%s duration_ms=%s', request.method, route, duration_ms)
+            g3_debug.write(
+                'request_error', client=client, origin=origin, auth=auth, method=request.method,
+                path=request.url.path, duration_ms=duration_ms,
             )
             raise
-        duration_ms = int((time.perf_counter() - started) * 1000)
-        logger.info(
-            'request end method=%s path=%s status=%s duration_ms=%s',
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration_ms,
+        g3_debug.write(
+            'request', client=client, origin=origin, auth=auth, method=request.method, path=request.url.path,
+            status=response.status_code, duration_ms=int((time.perf_counter() - started) * 1000),
         )
         return response
 
@@ -350,6 +376,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     add_load_route(app, authorize=authorize_api_key, tracker=load_tracker)
     # GET /v1/tls (shared G3 module, schema 1): HTTPS access of this service, public data only, no key.
     add_tls_route(app)
+    # GET/PUT /api/admin/debug (shared G3 module): the debug switch of the admin page.
+    g3_debug.add_debug_routes(app, authorize=require_admin)
     configure_frontend(app, settings)
 
     @app.exception_handler(ModelNotLoadedError)

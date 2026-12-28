@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from .. import g3_debug
 from ..config import Settings
 from ..domain.models import JobStatus, SpeechRequest, TaskType
 from ..domain.state import InMemoryStore, VoiceBinding, VoiceRevisionMismatch, utcnow
@@ -424,7 +425,7 @@ class FinetuneService:
         except Exception as exc:  # noqa: BLE001 - surface to UI, log for ops
             run['status'] = 'failed'
             run['error_message'] = str(exc)
-            logger.error('finetune datagen run %s failed: %s', run['run_id'], exc, exc_info=exc)
+            logger.error('finetune datagen run %s failed: %s', run['run_id'], g3_debug.describe(exc), exc_info=exc)
         finally:
             run['phase'] = 'done'
             run['current'] = None

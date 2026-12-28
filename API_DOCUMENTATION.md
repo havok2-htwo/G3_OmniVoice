@@ -69,6 +69,7 @@ Persisted local files:
 - `data/voice_profiles.json`: custom voice metadata, consent flag, file name, and `ref_text`
 - `data/voices/<voice_id>.wav`: normalized 24 kHz WAV samples for custom voices
 - `data/tls/`: key, certificate and CA of the optional HTTPS port, created at the first start with `G3_TLS_ENABLED=1`
+- `data/debug.json`, `data/debug.log`, `data/debug.log.1`: only while debug recording is on (`PUT /api/admin/debug`)
 
 Presets store only settings values. They do not embed voice audio or
 transcriptions.
@@ -82,6 +83,10 @@ Currently in-memory only:
 - benchmark and WER benchmark runs
 - WER generated sentence cache and per-sample transcripts
 - OmniVoice prompt cache
+
+With debug recording off (the default) the details of a single request leave the memory at most 5 minutes after its end:
+jobs with their audio, the texts of benchmark and WER runs, the sentence cache (after its last use) and voice prompts made
+from a recording or transcript sent with a request (after their last use).
 
 Model data is separate:
 
@@ -1043,6 +1048,7 @@ Purpose:
 
 - submits a synthesis job and returns immediately
 - admin job routes can inspect the job and download completed audio
+- fetch the result within 285 s after the job ended; at 5 minutes the job and its audio are gone (`404`)
 
 Content type:
 
@@ -1683,7 +1689,8 @@ Purpose:
 Notes:
 
 - jobs are not persisted across restart
-- terminal jobs are pruned by retention limits
+- terminal jobs are gone at most 5 minutes after they ended. While debug recording is on they stay up to
+  `retention_days` (default 7) and `max_retained_jobs` (default 500)
 
 ### `GET /api/admin/jobs/{job_id}`
 
@@ -1709,6 +1716,8 @@ Notes:
 
 - completed audio is kept in memory only
 - it is not written under `data/`
+- it can be fetched for 285 s after the job ended; at 5 minutes the job is gone and the answer is `404 Job not found`
+  (later while debug recording is on)
 - retained audio is capped at `max_retained_audio_mb` (default 256 MB, env
   `OMNIVOICE_TTS_MAX_RETAINED_AUDIO_MB`, `0` = unlimited). Above the cap the least
   recently used finished jobs (completion or last download) lose their audio. The
@@ -1807,7 +1816,7 @@ Purpose:
 
 Persistence:
 
-- rewrites `data/voice_profiles.json`
+- deletes `data/voices/<voice_id>.wav` and rewrites `data/voice_profiles.json`
 - removes the profile from the in-memory voice map
 
 ### `GET /api/admin/voices/{voice_id}/audio`
@@ -1882,6 +1891,8 @@ Behavior:
 - `mode=iterations` uses `iterations`, `warmup_iterations`, and `parallel_requests`
 - results include TTFA, queue wait, wall time, realtime, and success/failure metrics
 - benchmark runs are stored in memory only
+- 5 minutes after the end of a run `text_preview` is `null` and an `error_message` of a single request is replaced by a
+  fixed text; the numbers stay (longer while debug recording is on)
 
 ### `GET /api/admin/benchmarks/runs`
 
@@ -1937,6 +1948,10 @@ Behavior:
   `14.35 Uhr`, `24 Euro und 50 Cent` = `24,50 €`, `kg` = `Kilogramm`, `am ersten` = `am 1.`, `12.500` = `12500`;
   misread numbers (`899` vs `809`) still count as errors
 - WER runs, generated source text, transcripts, and sentence cache are in-memory only
+- 5 minutes after the end of a run `source_text` is empty, `transcript`, `normalized_source` and `normalized_transcript`
+  are `null` and an `error_message` of a single sample is replaced by a fixed text; the numbers and the leaderboard stay.
+  The sentence cache is dropped 5 minutes after its last use (both longer while debug recording is on). The audio of a
+  sample follows the rule for jobs, also while the run goes on.
 - a run records the engine it runs on (`engine` in the response, the active engine at its start) and the voice
   profile it renders with (`resolved_voice`: its `voice`, else the default voice at its start, `null` without a
   profile); without a benchmark seed it tries that voice's best seed for the engine. WER results and the seed
@@ -1978,6 +1993,23 @@ Response summary shape:
 Purpose:
 
 - lists in-memory WER benchmark runs
+
+### `GET /api/admin/debug`, `PUT /api/admin/debug`
+
+The debug recording of this server (shared G3 module `g3_debug.py`), off by default.
+
+```json
+{"on": true, "until": 1800003600, "records": "the texts to speak and reference transcripts, sender (IP address), ..."}
+```
+
+- `PUT` body: `{"on": true, "hours": 1}` with `hours` 1 (default), 8, 24 or `null` (until switched off), or `{"on": false}`.
+  Another `PUT` sets the time anew. Both answer with the state above.
+- `until`: Unix seconds; `null` while `on` is `true` means until switched off. `records` says what is recorded.
+- On: requests, with texts and IP addresses, go to `data/debug.log` (JSON lines, mode 0600, 20 MB and one older file), and
+  the 5-minute limit rests. The switch survives a restart.
+- Off, or its end: `data/debug.log`, `data/debug.log.1` and `data/debug.json` are deleted, and what is older than
+  5 minutes leaves the memory.
+- `422`: any other body. `500` with a text in `detail`: the state could not be saved, or a file could not be deleted.
 
 ## Runtime Notes
 

@@ -163,7 +163,7 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
 - The end date is checked at the start and once a day: from 60 days before the end the log warns once a day. After the
   end `GET /v1/tls` shows `enabled: false` with `certificate_expired`. The port stays open, so clients report the expired
   certificate themselves, and a wrong clock on this machine cuts nobody off.
-- The admin UI shows IP, port and URL of both ports to copy under **Dashboard**, card **Addresses**.
+- The admin UI shows IP, port and URL of both ports and the fingerprint of the CA to copy under **Dashboard**, card **Addresses** (the same place in every G3 service).
 - The HTTPS port can be changed under **Settings**, panel **Ports** (`PUT /api/admin/ports`), without a restart and
   without loading models: the new port opens, the choice is saved in `data/tls-port.json` (next to `G3_TLS_DIR`, as
   `<directory>-port.json`), then the old port closes. Requests that are running there, streams too, are completed. If
@@ -172,7 +172,7 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
   damaged file is reported in the log and ignored. The HTTP port is only shown. Versions before this one ignore the file
   and use `G3_TLS_PORT` again.
 - To renew certificates without asking clients again, use an own certificate and keep its CA key outside the service.
-- The admin UI shows the state under **API keys**, panel **HTTPS access**: port, SHA-256 of the CA (in groups of four;
+- The admin UI shows the state under **Settings**, panel **HTTPS access**, right above **Ports**: port, SHA-256 of the CA (in groups of four;
   copying gives the plain 64 digits, as Genesis3 expects them), names, creation and end date, and what to do when HTTPS
   does not run.
 - Clients get port, fingerprints and CA from `GET /v1/tls` (see `API_DOCUMENTATION.md`). The log line
@@ -232,7 +232,7 @@ prints one hash per file.
 - `frontend/src/ServedModelsPanel.tsx` + `frontend/src/served-models.css`: the Models page core (download, delete,
   Loaded/Default, per-model overrides, apply bar) and the header helpers `servedStateBadge` / `servedModelsChip`;
   each repo maps its API into the component's types with a small adapter in repo code
-- `frontend/src/TlsPanel.tsx`: the panel "HTTPS access" on the API keys tab
+- `frontend/src/TlsPanel.tsx`: the panel "HTTPS access" on the Settings tab
 - `frontend/src/PortsPanel.tsx`: the card "Addresses" on the Dashboard tab and the panel "Ports" on the Settings tab
 - backend `g3_debug.py`, `g3_gpu.py`, `g3_load.py`, `g3_tls.py` with `tests/test_g3_debug.py` and `tests/test_g3_tls.py`
 

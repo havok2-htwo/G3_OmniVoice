@@ -8,6 +8,8 @@ All notable changes to G3_OmniVoice are recorded here.
 
 - Dashboard: the card "Addresses" shows IP, port and URL of the HTTPS and the HTTP port and the fingerprint of the CA, with copy buttons, to enter the
   server in other programs.
+- The panel "HTTPS access" moved from the API keys tab to the Settings tab, right above "Ports", the same place as in the
+  other G3 services.
 - Settings: the panel "Ports" changes the HTTPS port (`GET`/`PUT /api/admin/ports`) without a restart and without loading
   models. The new port opens first and the choice is saved in `data/tls-port.json`, then the old port closes; requests
   that are running there, streams too, are completed. If a step fails, everything stays as it was. The saved port goes

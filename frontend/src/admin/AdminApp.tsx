@@ -2308,6 +2308,7 @@ export function AdminApp() {
         </fieldset>
       </section>
 
+      <TlsPanel />
       <PortsPanel request={portsRequest} />
       <DebugPanel debug={debugState} onChange={setDebugState} />
 
@@ -2645,7 +2646,6 @@ export function AdminApp() {
           {adminTab === "training" && finetuneSupported ? <TrainingPanel adminKey={adminKey} onMessage={setMessage} onError={setError} /> : null}
           {adminTab === "history" ? historyTab : null}
           {adminTab === "api-keys" ? apiKeysTab : null}
-          {adminTab === "api-keys" ? <TlsPanel /> : null}
           {adminTab === "account" ? accountTab : null}
         </main>
       </div>

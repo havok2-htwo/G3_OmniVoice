@@ -6,7 +6,7 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ### Added - Addresses on the dashboard, the HTTPS port can be changed while the server runs (shared G3 module)
 
-- Dashboard: the card "Addresses" shows IP, port and URL of the HTTPS and the HTTP port, with copy buttons, to enter the
+- Dashboard: the card "Addresses" shows IP, port and URL of the HTTPS and the HTTP port and the fingerprint of the CA, with copy buttons, to enter the
   server in other programs.
 - Settings: the panel "Ports" changes the HTTPS port (`GET`/`PUT /api/admin/ports`) without a restart and without loading
   models. The new port opens first and the choice is saved in `data/tls-port.json`, then the old port closes; requests

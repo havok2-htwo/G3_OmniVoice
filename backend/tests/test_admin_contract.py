@@ -46,6 +46,9 @@ class Anonymous:
     def post(self, *args, **kwargs):
         return self._call('post', *args, **kwargs)
 
+    def put(self, *args, **kwargs):
+        return self._call('put', *args, **kwargs)
+
 
 def _with_key(client: TestClient) -> tuple[Anonymous, dict]:
     created = client.post('/api/admin/api-keys', json={'alias': 'contract'})

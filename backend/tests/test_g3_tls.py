@@ -1,10 +1,12 @@
-"""The shared HTTPS access (g3_tls.py) on a small fake app and real sockets: no model, no GPU, no network."""
+"""The shared HTTPS access (g3_tls.py) on a small fake app and real sockets: no model, no GPU, no network.
+Identical in every G3 repo; what a repo wires itself is tested in a file of its own."""
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import datetime as dt
 import hashlib
+import importlib
 import importlib.metadata
 import importlib.util
 import json
@@ -22,17 +24,27 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 pytest.importorskip("cryptography")
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 
-from omnivoice_tts_server import g3_tls  # noqa: E402
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-BACKEND = PROJECT_ROOT / "backend"
+def _import(name: str):
+    for full in (f"backend.{name}", f"omnivoice_tts_server.{name}", name):
+        try:
+            return importlib.import_module(full)
+        except ModuleNotFoundError as exc:
+            if exc.name not in (full, full.split(".")[0]):
+                raise
+    raise ModuleNotFoundError(name)
+
+
+g3_tls = _import("g3_tls")
+MODULE = Path(g3_tls.__file__).resolve()
+IMPORT_ROOT = MODULE.parents[g3_tls.__name__.count(".")]
 finishes_requests = pytest.mark.skipif(
     importlib.metadata.version("uvicorn").startswith(("0.43.", "0.44.")),
     reason="this uvicorn cuts off running streams when it shuts down, also without g3_tls and on HTTP",
@@ -51,6 +63,12 @@ def make_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.state.events = events
     g3_tls.add_tls_route(app)
+
+    async def admins_only(request):
+        if request.headers.get("x-admin") != "yes":
+            raise HTTPException(403, "admins only")
+
+    g3_tls.add_ports_routes(app, authorize=admins_only)
 
     @app.get("/hello")
     async def hello(request: Request):
@@ -99,7 +117,7 @@ class Service:
     def __init__(self, tls_dir: Path, port: int | None = None, tls_port: int | None = None, host: str = "127.0.0.1"):
         self.port, self.tls_port = port or free_port(), tls_port or free_port()
         self.app = make_app()
-        self.server = g3_tls.build_server(self.app, service="tts", host=host, port=self.port, tls_dir=tls_dir)
+        self.server = g3_tls.build_server(self.app, service="embed", host=host, port=self.port, tls_dir=tls_dir)
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def __enter__(self) -> "Service":
@@ -144,6 +162,7 @@ def clean_status(monkeypatch):
     g3_tls._warned.clear()
     yield
     g3_tls._set_status(g3_tls._payload())
+    g3_tls._http, g3_tls._two_ports = (None, None), None
 
 
 @pytest.fixture
@@ -280,7 +299,7 @@ def test_wrong_ca_wrong_name_and_old_tls_are_refused(start, tmp_path):
 
 
 def test_certificate_fields(tmp_path):
-    settings = g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls", names=("192.0.2.7", "Tts.example"))
+    settings = g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls", names=("192.0.2.7", "Embed.example"))
     before = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     material = g3_tls.prepare(settings)
     assert before <= material.created <= dt.datetime.now(dt.timezone.utc)
@@ -294,18 +313,18 @@ def test_certificate_fields(tmp_path):
         assert cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca is is_ca
     names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert [str(ip) for ip in names.get_values_for_type(x509.IPAddress)] == ["192.0.2.7", "127.0.0.1", "::1"]
-    assert names.get_values_for_type(x509.DNSName) == ["tts.example", "localhost"]
-    assert material.names == ("192.0.2.7", "tts.example", "localhost", "127.0.0.1", "::1")
+    assert names.get_values_for_type(x509.DNSName) == ["embed.example", "localhost"]
+    assert material.names == ("192.0.2.7", "embed.example", "localhost", "127.0.0.1", "::1")
     usage = list(leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value)
     assert usage == [x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]
     assert 5 * 365 <= (material.not_after - dt.datetime.now(dt.timezone.utc)).days <= 5 * 366
 
 
 def test_only_the_server_key_is_stored_and_only_for_the_owner(tmp_path, capfd):
-    folder = tmp_path / "tls"
-    material = g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, folder))
+    folder = tmp_path / "data" / "tls"
+    material = g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, folder))
     assert sorted(file.name for file in folder.iterdir()) == ["ca.pem", "server.key", "server.pem"]
-    assert [entry.name for entry in tmp_path.iterdir()] == ["tls"]  # no staging directory left
+    assert [entry.name for entry in folder.parent.iterdir()] == ["tls"]  # no staging directory left
     key = (folder / "server.key").read_text()
     assert key.count("PRIVATE KEY") == 2 and "PRIVATE" not in (folder / "server.pem").read_text() + material.ca_pem
     assert key.splitlines()[1] not in "".join(capfd.readouterr())
@@ -319,7 +338,7 @@ def test_only_the_server_key_is_stored_and_only_for_the_owner(tmp_path, capfd):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file rights")
 def test_rights_do_not_depend_on_the_umask_and_are_set_back(tmp_path, capfd):
-    settings = g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls")
+    settings = g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls")
     key = settings.directory / "server.key"
     before = os.umask(0)
     try:
@@ -352,15 +371,15 @@ def test_restart_keeps_the_certificate(start):
 
 def test_new_names_do_not_replace_the_certificate(tmp_path, capfd):
     folder = tmp_path / "tls"
-    before = g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, folder))
-    after = g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, folder, names=("192.0.2.99",)))
+    before = g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, folder))
+    after = g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, folder, names=("192.0.2.99",)))
     assert after.cert_sha256 == before.cert_sha256
     assert "does not cover 192.0.2.99" in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["server.key", "server.pem", "ca.pem"])
 def test_incomplete_files_are_an_error_not_a_new_certificate(start, tmp_path, name, capfd):
-    g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls"))
+    g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls"))
     (tmp_path / "tls" / name).unlink()
     left = {file.name: file.read_bytes() for file in (tmp_path / "tls").iterdir()}
     service = start()
@@ -474,13 +493,13 @@ def test_a_mount_point_as_directory_works(tmp_path, monkeypatch):
             return original(path, *args, **kwargs)
 
         monkeypatch.setattr(os, name, refuse)
-    g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, folder))
+    g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, folder))
     assert folder.stat().st_ino == identity
     assert sorted(file.name for file in folder.iterdir()) == ["ca.pem", "server.key", "server.pem"]
 
 
 def test_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch):
-    settings = g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls")
+    settings = g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls")
     real = g3_tls._rename
 
     def fail_at_the_last(source, target):
@@ -497,7 +516,7 @@ def test_failed_creation_leaves_nothing_behind(tmp_path, monkeypatch):
 
 
 def test_first_starts_at_the_same_time_make_one_certificate(tmp_path):
-    settings = g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls")
+    settings = g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls")
     results = []
 
     def run():
@@ -516,14 +535,14 @@ def test_first_starts_at_the_same_time_make_one_certificate(tmp_path):
 
 def test_files_of_two_certificates_are_an_error(tmp_path):
     for name in ("one", "two"):
-        g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / name))
+        g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / name))
     (tmp_path / "one" / "ca.pem").write_bytes((tmp_path / "two" / "ca.pem").read_bytes())
     with pytest.raises(g3_tls.TlsError, match="does not lead to the given CA"):
-        g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "one"))
+        g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "one"))
 
 
 def test_warnings_for_open_keys_and_containers_without_a_volume(tmp_path, monkeypatch, capfd):
-    settings = g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls")
+    settings = g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls")
     monkeypatch.setattr(g3_tls, "_in_container", lambda: True)
     monkeypatch.setattr(g3_tls, "_on_root_file_system", lambda folder: False)
     g3_tls.prepare(settings)
@@ -542,7 +561,7 @@ def test_warnings_for_open_keys_and_containers_without_a_volume(tmp_path, monkey
 
 
 @pytest.mark.parametrize("name", ["127.0.0.1;192.168.1.1", "192.168.1", "300.1.1.1", "0.0.0.0", "fe80::1%eth0", "a..b",
-                                  "-a.example", "x" * 64, "https://tts.example", "tts.example:18091", "*",
+                                  "-a.example", "x" * 64, "https://embed.example", "embed.example:18777", "*",
                                   "a.*.example"])
 def test_mistyped_names_are_refused(name):
     with pytest.raises(g3_tls.TlsError) as caught:
@@ -687,7 +706,7 @@ def test_listener_that_dies_comes_back_with_the_same_ca(start, attempts, monkeyp
 
 def test_restored_files_are_used_but_never_made_anew(start, attempts, monkeypatch, tmp_path, capfd):
     folder = tmp_path / "tls"
-    made = g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, folder))
+    made = g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, folder))
     files = contents(folder)
     for name in files:
         (folder / name).unlink()
@@ -768,7 +787,7 @@ def test_unexpected_error_after_the_listener_ended(start, attempts, monkeypatch,
 
 @pytest.mark.parametrize("existing", [True, False])
 def test_unexpected_error_at_the_start(start, attempts, monkeypatch, tmp_path, existing):
-    made = g3_tls.prepare(g3_tls.Settings("tts", "0.0.0.0", 18091, tmp_path / "tls")) if existing else None
+    made = g3_tls.prepare(g3_tls.Settings("embed", "0.0.0.0", 18777, tmp_path / "tls")) if existing else None
     issued = attempts["_issue"]
     fail_threads(monkeypatch, 1)
     service = start()
@@ -798,7 +817,7 @@ def test_home_of_an_unknown_user_is_a_wrong_setting(monkeypatch):
 
     monkeypatch.setattr(Path, "expanduser", unknown)
     with pytest.raises(g3_tls.TlsError) as caught:
-        g3_tls.read_settings("tts", "0.0.0.0", 8091, "tls", {"G3_TLS_DIR": "~nobody/tls"})
+        g3_tls.read_settings("embed", "0.0.0.0", 8777, "tls", {"G3_TLS_DIR": "~nobody/tls"})
     assert caught.value.code == "config_error"
 
 
@@ -824,6 +843,352 @@ def test_shutdown_does_not_wait_for_the_next_attempt(start, monkeypatch):
         assert hanging.stop() < g3_tls.SHUTDOWN_GRACE_S + 3
         never.set()
     assert hanging.app.state.events == ["start", "stop"]
+
+
+# ---------------------------------------------------------------- GET/PUT /api/admin/ports
+
+
+ADMIN = {"x-admin": "yes"}
+
+
+def ports(service: Service) -> dict:
+    return httpx.get(service.http + "/api/admin/ports", headers=ADMIN, trust_env=False).json()
+
+
+def change(service: Service, port, base: str = "") -> httpx.Response:
+    return httpx.put((base or service.http) + "/api/admin/ports", json={"https_port": port}, headers=ADMIN,
+                     trust_env=False, timeout=30)
+
+
+def saved(tmp_path: Path):
+    file = tmp_path / "tls-port.json"
+    return json.loads(file.read_text(encoding="utf-8")) if file.exists() else None
+
+
+def is_open(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.5).close()  # Windows takes 2 s to refuse
+        return True
+    except OSError:
+        return False
+
+
+def client_for(info: dict, **kwargs) -> httpx.Client:
+    """Trusts only the reported CA, on the reported port."""
+    context = ssl.create_default_context(cadata=info["ca_pem"])
+    return httpx.Client(verify=context, base_url=f"https://127.0.0.1:{info['port']}", trust_env=False, timeout=30,
+                        **kwargs)
+
+
+def test_ports_are_shown_to_admins_only(start):
+    service = start()
+    assert ports(service) == {
+        "schema": 1,
+        "http": {"host": "127.0.0.1", "port": service.port},
+        "https": {"enabled": True, "port": service.tls_port, "saved_port": None, "default_port": service.tls_port,
+                  "error": None},
+    }
+    url = service.http + "/api/admin/ports"
+    assert httpx.get(url, trust_env=False).status_code == 403
+    assert httpx.put(url, json={"https_port": free_port()}, trust_env=False).status_code == 403
+    assert service.info()["port"] == service.tls_port
+
+
+def test_change_while_a_stream_is_running(start, tmp_path, capfd):
+    service = start()
+    before, files, new = service.info(), contents(tmp_path / "tls"), free_port()
+    with service.client() as client, client.stream("GET", "/stream?count=15&pause=0.2") as response:
+        parts = response.iter_text()
+        text = next(parts)
+        answer = change(service, new)
+        assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
+        assert answer.json()["https"] == {"enabled": True, "port": new, "saved_port": new,
+                                          "default_port": service.tls_port, "error": None}
+        assert answer.json() == ports(service)
+        assert service.info() == {**before, "port": new}  # the same certificate and CA
+        with client_for(service.info()) as other:
+            assert other.get("/hello").json()["state"] == "from lifespan"
+        until(lambda: not is_open(service.tls_port), 2)
+        assert "stream complete" not in service.app.state.events  # all that happened next to the running stream
+        text += "".join(parts)
+    assert text.splitlines() == [f"part {index}" for index in range(15)]
+    assert saved(tmp_path) == {"schema": 1, "https_port": new} and contents(tmp_path / "tls") == files
+    assert sorted(path.name for path in tmp_path.glob("tls*")) == ["tls", "tls-port.json"]
+    assert service.stop() < g3_tls.SHUTDOWN_GRACE_S + 3
+    assert service.app.state.events == ["start", "stream complete", "stop"] and not is_open(new)
+    log = capfd.readouterr().err
+    assert f"The HTTPS port was changed from {service.tls_port} to {new}" in log and "ERROR" not in log
+
+
+def test_request_over_the_old_https_port_gets_its_answer(start):
+    service = start()
+    new = free_port()
+    with service.client() as client:
+        assert client.get("/hello").headers.get("connection") != "close"
+        answer = client.put("/api/admin/ports", json={"https_port": new}, headers=ADMIN)
+        assert answer.status_code == 200 and answer.json()["https"]["port"] == new
+        assert answer.headers["connection"] == "close"
+        until(lambda: not is_open(service.tls_port), 2)
+        with pytest.raises(httpx.ConnectError):
+            client.get("/hello")
+    with client_for(service.info()) as client:
+        assert client.get("/hello").status_code == 200
+
+
+def test_open_connection_to_the_old_port_gets_one_more_answer_at_most(start):
+    service = start()
+    with service.client() as idle, service.client() as busy, busy.stream("GET", "/stream?count=10") as response:
+        assert idle.get("/hello").status_code == 200
+        assert change(service, free_port()).status_code == 200
+        assert idle.get("/hello").headers["connection"] == "close"
+        with pytest.raises(httpx.ConnectError):
+            idle.get("/hello")
+        assert response.read().endswith(b"part 9\n")
+
+
+def test_back_and_forth_while_streams_are_running(start, tmp_path):
+    service = start()
+    second = free_port()
+    with service.client() as one, one.stream("GET", "/stream?count=12&pause=0.25") as first_stream:
+        assert change(service, second).status_code == 200
+        with client_for(service.info()) as two, two.stream("GET", "/stream?count=6&pause=0.25") as second_stream:
+            assert change(service, None).status_code == 200  # the first port again: its old connection is still busy
+            assert service.info()["port"] == service.tls_port and saved(tmp_path) is None
+            with service.client() as again:
+                assert again.get("/hello").status_code == 200
+            assert second_stream.read().endswith(b"part 5\n")
+        assert first_stream.read().endswith(b"part 11\n")
+    assert is_open(service.tls_port) and not is_open(second)
+
+
+@finishes_requests
+def test_shutdown_waits_for_the_old_port_too(start):
+    service = start()
+    with service.client() as client, client.stream("GET", "/stream?count=8&pause=0.2") as response:
+        parts = response.iter_text()
+        text = next(parts)
+        assert change(service, free_port()).status_code == 200
+        service.server.should_exit = True
+        text += "".join(parts)
+    assert text.splitlines()[-1] == "part 7"
+    service.stop()
+    assert service.app.state.events == ["start", "stream complete", "stop"]
+
+
+def test_silent_client_on_the_old_port_holds_nothing(start):
+    service = start()
+    context = ssl.create_default_context(cadata=service.info()["ca_pem"])
+    with socket.create_connection(("127.0.0.1", service.tls_port)) as raw:
+        with context.wrap_socket(raw, server_hostname="127.0.0.1") as tls:
+            tls.sendall(b"GET /hello HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert tls.recv(4096).startswith(b"HTTP/1.1 200")
+            assert change(service, free_port()).status_code == 200
+            until(lambda: len(g3_tls._two_ports.listeners) == 1, g3_tls.SHUTDOWN_GRACE_S + 2)
+            assert service.stop() < g3_tls.SHUTDOWN_GRACE_S + 3
+
+
+def test_port_in_use_changes_nothing(start, tmp_path):
+    service = start()
+    before = service.info()
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        answer = change(service, port)
+        assert (answer.status_code, answer.json()["code"]) == (409, "port_in_use")
+        assert str(port) in answer.json()["detail"]
+    assert service.info() == before and saved(tmp_path) is None and ports(service)["https"]["saved_port"] is None
+    with service.client() as client:
+        assert client.get("/hello").status_code == 200
+    assert change(service, port).status_code == 200  # free now
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_port_that_cannot_be_saved_changes_nothing(start, tmp_path, monkeypatch, capfd, earlier):
+    service = start()
+    if earlier:
+        assert change(service, free_port()).status_code == 200
+
+        def full(source, target):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(os, "replace", full)
+    else:
+        (tmp_path / "tls-port.json").mkdir()  # no file can be written there, with any rights
+        (tmp_path / "tls-port.json" / "x").touch()
+    before, file, new = service.info(), saved(tmp_path) if earlier else None, free_port()
+    answer = change(service, new)
+    assert (answer.status_code, answer.json()["code"]) == (500, "not_saved")
+    until(lambda: not is_open(new), 2)
+    assert service.info() == before and not (tmp_path / "tls-port.json.new").exists()
+    assert not earlier or saved(tmp_path) == file == {"schema": 1, "https_port": before["port"]}
+    with client_for(before) as client:
+        assert client.get("/hello").status_code == 200
+    assert "could not be saved" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("port", [0, 80, 1023, 65536, -1, True, 18800.0, "18800", [], 9090, 9091, "HTTP", 10**30])
+def test_unusable_ports_are_refused(start, tmp_path, port):
+    service = start()
+    answer = change(service, service.port if port == "HTTP" else port)
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid_port") and answer.json()["detail"]
+    assert service.info()["port"] == service.tls_port and saved(tmp_path) is None
+
+
+@pytest.mark.parametrize("body", [b"", b"18800", b"{}", b'{"port": 18800}', b'{"https_port": 18800, "x": 1}', b"\xff"])
+def test_other_bodies_are_refused(start, body):
+    service = start()
+    answer = httpx.put(service.http + "/api/admin/ports", content=body, headers=ADMIN, trust_env=False)
+    assert (answer.status_code, answer.json()["code"]) == (400, "invalid_port")
+    assert service.info()["port"] == service.tls_port
+
+
+def test_same_port_is_nothing_to_do(start, attempts, tmp_path):
+    service = start()
+    answer = change(service, service.tls_port)
+    assert answer.status_code == 200 and answer.json()["https"]["port"] == service.tls_port
+    assert attempts["_bind"] == 1 and saved(tmp_path) is None
+
+
+def test_changes_at_the_same_time_come_one_after_another(start, tmp_path):
+    service = start()
+    wanted = [free_port() for _ in range(6)]
+    answers = {}
+    threads = [threading.Thread(target=lambda port=port: answers.update({port: change(service, port)}))
+               for port in wanted]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert {port: answer.status_code for port, answer in answers.items()} == dict.fromkeys(wanted, 200)
+    now = service.info()["port"]
+    assert now in wanted and saved(tmp_path)["https_port"] == ports(service)["https"]["saved_port"] == now
+    until(lambda: [port for port in {service.tls_port, *wanted} if is_open(port)] == [now], 3)
+    with client_for(service.info()) as client:
+        assert client.get("/hello").status_code == 200
+
+
+def test_saved_port_after_a_restart_and_back_to_the_default(start, tmp_path):
+    first, new = start(), free_port()
+    before = first.info()
+    assert change(first, new).status_code == 200
+    first.stop()
+    second = start(first.port, first.tls_port)
+    assert second.info() == {**before, "port": new} and not is_open(second.tls_port)
+    assert change(second, None).json()["https"] == {
+        "enabled": True, "port": second.tls_port, "saved_port": None, "default_port": second.tls_port, "error": None}
+    assert saved(tmp_path) is None
+    second.stop()
+    assert start(first.port, first.tls_port).info() == before
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", "null", '{"https_port": "x"}', '{"https_port": 80}', "{}", "\xff",
+                                  "[" * 100_000, None])
+def test_damaged_file_means_the_default_port(start, tmp_path, capfd, text):
+    file = tmp_path / "tls-port.json"
+    file.mkdir() if text is None else file.write_bytes(text.encode("latin-1"))
+    service = start()
+    assert service.info()["port"] == service.tls_port and ports(service)["https"]["saved_port"] is None
+    assert capfd.readouterr().err.count("is not used, the default applies") == 1
+    if text is not None:
+        assert change(service, None).status_code == 200 and not file.exists()
+        assert change(service, free_port()).status_code == 200 and saved(tmp_path)
+
+
+def test_saved_port_that_became_the_http_port_is_not_used(tmp_path):
+    (tmp_path / "tls-port.json").write_text('{"https_port": 18800}', encoding="utf-8")
+    settings = g3_tls.read_settings("embed", "0.0.0.0", 8777, tmp_path / "tls", {"G3_TLS_PORT": "18801"})
+    assert (settings.port, settings.saved_port, settings.default_port) == (18800, 18800, 18801)
+    settings = g3_tls.read_settings("embed", "0.0.0.0", 18800, tmp_path / "tls", {})
+    assert (settings.port, settings.saved_port) == (28800, None)
+
+
+def test_change_while_the_port_is_unavailable(start, tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        service = start(tls_port=taken.getsockname()[1])  # the next attempt would be in 30 s
+        assert ports(service)["https"] == {"enabled": False, "port": service.tls_port, "saved_port": None,
+                                           "default_port": service.tls_port, "error": "port_unavailable"}
+        assert change(service, None).status_code == 200 and service.info()["error"] == "port_unavailable"
+        new = free_port()
+        assert change(service, new).json()["https"]["enabled"]
+        assert saved(tmp_path)["https_port"] == service.info()["port"] == new
+        with client_for(service.info()) as client:
+            assert client.get("/hello").status_code == 200
+        until(lambda: g3_tls._two_ports.ready.is_set())
+        assert service.stop() < g3_tls.SHUTDOWN_GRACE_S + 3
+    assert service.app.state.events == ["start", "stop"]
+
+
+def test_saved_port_in_use_at_the_start(start, attempts, tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        (tmp_path / "tls-port.json").write_text(json.dumps({"https_port": port}), encoding="utf-8")
+        service = start()
+        until(lambda: attempts["_bind"] >= 3)
+        assert service.info()["error"] == "port_unavailable" and not is_open(service.tls_port)
+        assert ports(service)["https"]["port"] == port
+    until(lambda: service.info()["enabled"])
+    assert service.info()["port"] == port
+
+
+def test_change_while_the_certificate_is_missing(start, attempts, tmp_path):
+    folder = tmp_path / "tls"
+    g3_tls.prepare(g3_tls.Settings("embed", "127.0.0.1", 1, folder))
+    files = contents(folder)
+    (folder / "server.pem").unlink()
+    service, new = start(), free_port()
+    assert change(service, new).json()["https"] == {"enabled": False, "port": new, "saved_port": new,
+                                                    "default_port": service.tls_port, "error": "certificate_error"}
+    (folder / "server.pem").write_bytes(files["server.pem"])
+    until(lambda: service.info()["enabled"])
+    assert service.info()["port"] == new and not is_open(service.tls_port)
+
+
+def test_listener_that_dies_after_a_change_comes_back_on_the_new_port(start, attempts, monkeypatch):
+    servers = []
+    real = g3_tls._uvicorn_server
+    monkeypatch.setattr(g3_tls, "_uvicorn_server", lambda config: servers.append(real(config)) or servers[-1])
+    service, new = start(), free_port()
+    assert change(service, new).status_code == 200 and len(servers) == 2
+    servers[1].should_exit = True
+    until(lambda: len(servers) >= 3 and service.info()["enabled"])
+    assert service.info()["port"] == new and not is_open(service.tls_port)
+
+
+def test_change_with_https_off_or_with_wrong_settings(start, monkeypatch, tmp_path):
+    import uvicorn
+    from fastapi.testclient import TestClient
+
+    service = start(PORT="abc")
+    assert ports(service)["https"] == {"enabled": False, "port": None, "saved_port": None, "default_port": None,
+                                       "error": "config_error"}
+    answer = change(service, free_port())
+    assert (answer.status_code, answer.json()["code"]) == (409, "https_off") and "config_error" in answer.text
+    service.stop()
+    monkeypatch.setenv("G3_TLS_ENABLED", "0")
+    answers = []
+
+    def run(app, **_):
+        client = TestClient(app, headers=ADMIN)
+        answers.append(client.get("/api/admin/ports").json())
+        for port in (18800, None):
+            answers.append(client.put("/api/admin/ports", json={"https_port": port}))
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    g3_tls.run_server(make_app(), service="embed", host="0.0.0.0", port=8777, tls_dir=tmp_path / "tls")
+    assert answers[0]["http"] == {"host": "0.0.0.0", "port": 8777}
+    assert answers[0]["https"] == {"enabled": False, "port": None, "saved_port": None, "default_port": None,
+                                   "error": None}
+    assert [(answer.status_code, answer.json()["code"]) for answer in answers[1:]] == [(409, "https_off")] * 2
+    assert saved(tmp_path) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file rights")
+def test_only_the_service_can_write_the_file(tmp_path):
+    before = os.umask(0)
+    try:
+        g3_tls._save_port(tmp_path / "tls-port.json", 18800)
+    finally:
+        os.umask(before)
+    assert (tmp_path / "tls-port.json").stat().st_mode & 0o022 == 0
 
 
 # ---------------------------------------------------------------- expiry
@@ -936,11 +1301,10 @@ def test_shutdown_does_not_wait_for_a_silent_idle_client(start):
 
 SCRIPT = """
 import sys
-sys.path[:0] = [{src!r}, {tests!r}]
-from test_g3_tls import make_app
-from omnivoice_tts_server import g3_tls
+sys.path[:0] = [{root!r}, {tests!r}]
+from test_g3_tls import g3_tls, make_app
 app = make_app()
-g3_tls.run_server(app, service="tts", host="127.0.0.1", port={port}, tls_dir={tls_dir!r})
+g3_tls.run_server(app, service="embed", host="127.0.0.1", port={port}, tls_dir={tls_dir!r})
 """
 
 
@@ -949,7 +1313,7 @@ def service_process(tmp_path: Path, enabled: bool):
     """The service as a process of its own: (process, HTTP port, HTTPS port, first answer of /v1/tls)."""
     port, tls_port = free_port(), free_port()
     script = tmp_path / "service.py"
-    script.write_text(SCRIPT.format(src=str(BACKEND / "src"), tests=str(BACKEND / "tests"), port=port,
+    script.write_text(SCRIPT.format(root=str(IMPORT_ROOT), tests=str(Path(__file__).resolve().parent), port=port,
                                     tls_dir=str(tmp_path / "tls")), encoding="utf-8")
     env = {**os.environ, "G3_TLS_ENABLED": "1" if enabled else "", "G3_TLS_PORT": str(tls_port)}
     flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
@@ -1030,30 +1394,31 @@ def test_off_is_plain_uvicorn(monkeypatch, tmp_path, value):
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     app = make_app()
-    g3_tls.run_server(app, service="tts", host="0.0.0.0", port=8091, tls_dir=tmp_path / "tls", reload=False)
-    assert calls == [((app,), {"host": "0.0.0.0", "port": 8091, "reload": False})]
+    g3_tls.run_server(app, service="embed", host="0.0.0.0", port=8777, tls_dir=tmp_path / "tls", reload=False)
+    assert calls == [((app,), {"host": "0.0.0.0", "port": 8777, "reload": False})]
     error = {"error": "config_error"} if value == "maybe" else {}  # neither on nor off: not a deliberate "off"
     assert g3_tls.tls_payload() == {"schema": 1, "enabled": False, **error}
     assert not (tmp_path / "tls").exists()
 
 
 def test_import_does_not_need_cryptography():
-    code = "import sys; import omnivoice_tts_server.g3_tls; print('cryptography' in sys.modules, 'uvicorn' in sys.modules)"
-    done = subprocess.run([sys.executable, "-c", code], cwd=BACKEND / "src", capture_output=True, text=True, check=True)
+    code = f"import sys, {g3_tls.__name__}; print('cryptography' in sys.modules, 'uvicorn' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], cwd=IMPORT_ROOT, capture_output=True, text=True, check=True)
     assert done.stdout.split() == ["False", "False"]
 
 
 def test_admin_panel_explains_every_error_code():
-    source = (BACKEND / "src" / "omnivoice_tts_server" / "g3_tls.py").read_text(encoding="utf-8")
-    panel = PROJECT_ROOT / "frontend" / "src" / "TlsPanel.tsx"
-    if not panel.exists():
-        pytest.skip("module and test alone, without the frontend")
+    source = MODULE.read_text(encoding="utf-8")
+    panels = [folder / "frontend" / "src" / "TlsPanel.tsx" for folder in MODULE.parents]
+    panel = next(filter(Path.exists, panels), None)
+    if panel is None:
+        pytest.skip("no shared panel here")
     codes = set(re.findall(r'(?:TlsError\(\s*|_payload\(error=)"([a-z][a-z0-9_]*)"', source))
     listed = panel.read_text(encoding="utf-8").split("const ERROR_TEXT", 1)[1].split("};", 1)[0]
     assert codes == set(re.findall(r"^  ([a-z0-9_]+):", listed, re.M)) and len(codes) == 9
 
 
 def test_default_port_and_payload_is_json(tmp_path):
-    settings = g3_tls.read_settings("tts", "0.0.0.0", 8091, tmp_path, env={})
-    assert (settings.host, settings.port, settings.directory) == ("0.0.0.0", 18091, tmp_path)
+    settings = g3_tls.read_settings("embed", "0.0.0.0", 8777, tmp_path, env={})
+    assert (settings.host, settings.port, settings.directory) == ("0.0.0.0", 18777, tmp_path)
     json.dumps(g3_tls.tls_payload())

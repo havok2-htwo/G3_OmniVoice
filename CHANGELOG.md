@@ -4,6 +4,16 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Added - Addresses on the dashboard, the HTTPS port can be changed while the server runs (shared G3 module)
+
+- Dashboard: the card "Addresses" shows IP, port and URL of the HTTPS and the HTTP port, with copy buttons, to enter the
+  server in other programs.
+- Settings: the panel "Ports" changes the HTTPS port (`GET`/`PUT /api/admin/ports`) without a restart and without loading
+  models. The new port opens first and the choice is saved in `data/tls-port.json`, then the old port closes; requests
+  that are running there, streams too, are completed. If a step fails, everything stays as it was. The saved port goes
+  before `G3_TLS_PORT`; "Reset to default" removes it. Certificate and CA do not change, `GET /v1/tls` reports the new
+  port. The HTTP port is only shown.
+
 ### Changed - Details of single requests are kept for 5 minutes at most, longer only while debug recording is on
 
 - Finished, failed and cancelled jobs (text, spoken text, audio, reference recording) are forgotten at most 5 minutes

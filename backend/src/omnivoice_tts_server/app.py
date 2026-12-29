@@ -30,7 +30,7 @@ from .domain.state import InMemoryStore, VoiceRevisionMismatch
 from .finetune import FinetuneService, FinetuneTrainer
 from .finetune.registry import seed_supported_models
 from .g3_load import LoadMiddleware, add_load_route, configure_load_meter
-from .g3_tls import add_tls_route
+from .g3_tls import add_ports_routes, add_tls_route
 from .model_routing import ModelNotLoadedError
 from .presets import FIRST_START_PRESET, apply_first_start_preset
 from .runtime_v2 import build_synthesizer
@@ -376,6 +376,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     add_load_route(app, authorize=authorize_api_key, tracker=load_tracker)
     # GET /v1/tls (shared G3 module, schema 1): HTTPS access of this service, public data only, no key.
     add_tls_route(app)
+    # GET/PUT /api/admin/ports (same module): the HTTP and HTTPS port, and changing the latter while the server runs.
+    add_ports_routes(app, authorize=require_admin)
     # GET/PUT /api/admin/debug (shared G3 module): the debug switch of the admin page.
     g3_debug.add_debug_routes(app, authorize=require_admin)
     configure_frontend(app, settings)

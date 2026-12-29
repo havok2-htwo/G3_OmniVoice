@@ -18,6 +18,7 @@ import {
   listApiKeys,
   login,
   logout,
+  portsRequest,
   setUnauthorizedHandler,
   streamNdjson,
   streamSse,
@@ -72,6 +73,7 @@ import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
 import { PerfPanel, clearPerfHistory, usePerfFeed, usePerfLatest, type PerfSnapshot } from "../PerfPanel";
 import { TlsPanel } from "../TlsPanel";
 import { DebugBanner, DebugPanel, useDebugState } from "../DebugPanel";
+import { AddressesCard, PortsPanel } from "../PortsPanel";
 import { ToastHost, toast } from "../Toasts";
 import { AdminHeader, AuthFrame, TabBar, gpuChipText, useHashTab, type StateBadge } from "../AdminChrome";
 import { ServedModelsPanel, servedModelsChip, servedStateBadge, type ServedEntry } from "../ServedModelsPanel";
@@ -1893,6 +1895,8 @@ export function AdminApp() {
         </div>
       </div>
 
+      <AddressesCard request={portsRequest} />
+
       <PerfPanel />
 
       <div className="grid grid-2">
@@ -2304,6 +2308,7 @@ export function AdminApp() {
         </fieldset>
       </section>
 
+      <PortsPanel request={portsRequest} />
       <DebugPanel debug={debugState} onChange={setDebugState} />
 
       <div className={`save-bar ${settingsDirty.length ? "dirty" : ""}`} role="region" aria-label="Unsaved settings">

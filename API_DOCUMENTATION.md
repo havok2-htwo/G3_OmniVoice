@@ -22,7 +22,7 @@ Relevant route and storage implementations:
 Default local server URL:
 
 - `http://127.0.0.1:8091`
-- `https://<host>:18091` when the optional HTTPS port is on (`G3_TLS_ENABLED=1`, README "HTTPS access"; see `GET /v1/tls`)
+- `https://<host>:18091` when the optional HTTPS port is on (`G3_TLS_ENABLED=1`, README "HTTPS access"; see `GET /v1/tls`); an admin can change the port
 
 OpenAPI / interactive docs:
 
@@ -69,6 +69,7 @@ Persisted local files:
 - `data/voice_profiles.json`: custom voice metadata, consent flag, file name, and `ref_text`
 - `data/voices/<voice_id>.wav`: normalized 24 kHz WAV samples for custom voices
 - `data/tls/`: key, certificate and CA of the optional HTTPS port, created at the first start with `G3_TLS_ENABLED=1`
+- `data/tls-port.json`: the HTTPS port saved via `PUT /api/admin/ports`, only when it was changed
 - `data/debug.json`, `data/debug.log`, `data/debug.log.1`: only while debug recording is on (`PUT /api/admin/debug`)
 
 Presets store only settings values. They do not embed voice audio or
@@ -852,7 +853,8 @@ holds public data only, `Cache-Control: no-store`. The same answer on both ports
  "created": "2026-12-28T00:00:00Z"}
 ```
 
-- `port`: HTTPS port on the same host, with the same routes and API keys. `cert_sha256`: SHA-256 of the server
+- `port`: HTTPS port on the same host, with the same routes and API keys. An admin can change it while the server runs.
+  `cert_sha256`: SHA-256 of the server
   certificate (DER). `ca_pem`: the CA to trust for this service only, exactly one certificate of at most 16 KiB.
   `ca_sha256`: SHA-256 of that CA (DER); this is what a client remembers per address. Compute it from `ca_pem` yourself.
   `names`: IPs and host names in the certificate, without prefix. `not_after`: ISO 8601 in UTC.
@@ -2011,6 +2013,28 @@ The debug recording of this server (shared G3 module `g3_debug.py`), off by defa
 - Off, or its end: `data/debug.log`, `data/debug.log.1` and `data/debug.json` are deleted, and what is older than
   5 minutes leaves the memory.
 - `422`: any other body. `500` with a text in `detail`: the state could not be saved, or a file could not be deleted.
+
+### `GET /api/admin/ports`, `PUT /api/admin/ports`
+
+The ports of this server (shared G3 module `g3_tls.py`, schema 1), `Cache-Control: no-store`. Admin login as for the
+other admin routes; a `PUT` from another site is refused with `403`.
+
+```json
+{"schema": 1, "http": {"host": "0.0.0.0", "port": 8091},
+ "https": {"enabled": true, "port": 18800, "saved_port": 18800, "default_port": 18091, "error": null}}
+```
+
+- `enabled` and `error` are those of `GET /v1/tls`: only with `enabled: true` can the HTTPS port be used. `port` is the
+  port in use or, with an error, the one being tried. `saved_port` is the one saved by `PUT`, else `null`; `default_port`
+  applies without it (`G3_TLS_PORT` or HTTP port + 10000). All three are `null` while HTTPS is switched off or its
+  settings are wrong.
+- `PUT` body: `{"https_port": 18800}` changes the HTTPS port while the server runs, `{"https_port": null}` goes back to
+  the default. Both answer with the state above once the new port answers and is saved. The old port then takes no new
+  connections; requests that are running there are completed, also this one if it came over the old port. The same port
+  again changes nothing (`200`). Certificate and CA stay the same.
+- Allowed are whole numbers from 1024 to 65535 except the HTTP port, 9090 and 9091. The HTTP port cannot be changed here.
+- Errors leave everything as it was: `{"code": "...", "detail": "<sentence>"}` with `400` `invalid_port`, `409`
+  `port_in_use`, `409` `https_off` (HTTPS is switched off or did not start) or `500` `not_saved`.
 
 ## Runtime Notes
 

@@ -836,6 +836,16 @@ PUT /api/admin/debug
 `{"on": true, "hours": 1}` (1, 8, 24 or `null` = until switched off) records requests to `data/debug.log`;
 `{"on": false}` switches it off and deletes the recording. Details: `API_DOCUMENTATION.md`.
 
+### Ports
+
+```http
+GET /api/admin/ports
+PUT /api/admin/ports
+```
+
+Shows the HTTP and HTTPS port. `{"https_port": 18800}` changes the HTTPS port while the server runs, `null` goes back to
+the default. Details: `API_DOCUMENTATION.md`.
+
 ### Traffic Benchmark
 
 ```http

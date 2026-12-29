@@ -125,7 +125,9 @@ ENABLE_FLASHINFER=false docker compose up -d --build  # image without FlashInfer
   30 minutes. Ming, Audio8 and Phonon weights are downloaded from the admin UI or copied into the models volume.
 - HTTPS: put `G3_TLS_ENABLED=1` and `G3_TLS_NAMES=<IP or name of the Docker host>` into `.env` and publish the port with
   the commented `18091:18091` line in `docker-compose.yml` (same number inside and outside, `GET /v1/tls` reports the
-  inner one). The certificate lives in the `/app/data` volume and survives a new container; see [HTTPS access](#https-access).
+  inner one). Before you change the HTTPS port in the admin UI, publish the new one here as well; until then nobody
+  outside the container reaches it (the same goes for a firewall). The certificate lives in the `/app/data` volume and
+  survives a new container; see [HTTPS access](#https-access).
 - Admin login at `/admin` is username/password (default `admin` / `admin`, forced change on first login); client
   API keys are optional (see Notes).
 - WER benchmarks call a Whisper server. The compose points `OMNIVOICE_TTS_WHISPER_BASE_URL` at
@@ -143,7 +145,7 @@ admin UI and API keys (TLS 1.2 or newer, HTTP/1.1), from the same process and mo
 | Variable | Meaning |
 | --- | --- |
 | `G3_TLS_ENABLED` | `1` switches the HTTPS port on |
-| `G3_TLS_PORT` | HTTPS port (default HTTP port + 10000, i.e. `18091`) |
+| `G3_TLS_PORT` | HTTPS port (default HTTP port + 10000, i.e. `18091`); a port changed in the admin UI goes first |
 | `G3_TLS_HOST` | listen address (default as for HTTP, `OMNIVOICE_TTS_HOST`) |
 | `G3_TLS_NAMES` | IPs and host names clients use, comma-separated, for a new certificate, e.g. `192.0.2.10,tts.example`. Default: this machine's host name and primary IP. Set it when the machine has several networks and always in Docker. Anything that is neither an IP nor a host name is an error |
 | `G3_TLS_DIR` | directory of the generated files (default `data/tls`, inside `OMNIVOICE_TTS_DATA_DIR`), writable for the service; in Docker on a volume, else the log warns |
@@ -161,6 +163,14 @@ part of `data/runtime_settings.json` or the presets and take effect at the next 
 - The end date is checked at the start and once a day: from 60 days before the end the log warns once a day. After the
   end `GET /v1/tls` shows `enabled: false` with `certificate_expired`. The port stays open, so clients report the expired
   certificate themselves, and a wrong clock on this machine cuts nobody off.
+- The admin UI shows IP, port and URL of both ports to copy under **Dashboard**, card **Addresses**.
+- The HTTPS port can be changed under **Settings**, panel **Ports** (`PUT /api/admin/ports`), without a restart and
+  without loading models: the new port opens, the choice is saved in `data/tls-port.json` (next to `G3_TLS_DIR`, as
+  `<directory>-port.json`), then the old port closes. Requests that are running there, streams too, are completed. If
+  the new port is in use or the file cannot be written, everything stays as it was. The certificate stays the same;
+  programs need the new port, and Genesis3 may ask about the fingerprint again. "Reset to default" deletes the file. A
+  damaged file is reported in the log and ignored. The HTTP port is only shown. Versions before this one ignore the file
+  and use `G3_TLS_PORT` again.
 - To renew certificates without asking clients again, use an own certificate and keep its CA key outside the service.
 - The admin UI shows the state under **API keys**, panel **HTTPS access**: port, SHA-256 of the CA (in groups of four;
   copying gives the plain 64 digits, as Genesis3 expects them), names, creation and end date, and what to do when HTTPS
@@ -223,7 +233,8 @@ prints one hash per file.
   Loaded/Default, per-model overrides, apply bar) and the header helpers `servedStateBadge` / `servedModelsChip`;
   each repo maps its API into the component's types with a small adapter in repo code
 - `frontend/src/TlsPanel.tsx`: the panel "HTTPS access" on the API keys tab
-- backend `g3_debug.py`, `g3_gpu.py`, `g3_load.py`, `g3_tls.py`
+- `frontend/src/PortsPanel.tsx`: the card "Addresses" on the Dashboard tab and the panel "Ports" on the Settings tab
+- backend `g3_debug.py`, `g3_gpu.py`, `g3_load.py`, `g3_tls.py` with `tests/test_g3_debug.py` and `tests/test_g3_tls.py`
 
 ## Backend Dev
 

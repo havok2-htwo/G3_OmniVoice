@@ -1,3 +1,5 @@
+import type { PortsRequest, PortsState } from "../PortsPanel";
+
 export type TaskType = "CustomVoice" | "VoiceDesign" | "Base";
 export type JobStatus = "queued" | "warming" | "running" | "streaming" | "cancelling" | "completed" | "failed" | "cancelled";
 
@@ -1005,3 +1007,7 @@ export async function createApiKey(alias: string) {
 export async function deleteApiKey(id: string) {
   return apiFetch<{ ok: boolean }>(`/api/admin/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
+
+/** The addresses and ports of g3_tls.py: PUT with a body, else GET. */
+export const portsRequest: PortsRequest = (body, signal) =>
+  apiFetch<PortsState>("/api/admin/ports", { method: body ? "PUT" : "GET", body, signal });

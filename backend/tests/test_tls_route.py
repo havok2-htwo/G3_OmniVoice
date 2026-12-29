@@ -15,12 +15,14 @@ from pathlib import Path
 import httpx
 import pytest
 
+from omnivoice_tts_server import g3_tls
 from test_app import PROJECT_ROOT, TEST_ADMIN_PASSWORD, make_client, make_wav_bytes
 from test_admin_contract import Anonymous
 from test_g3_tls import free_port
 
 TEXT = 'Erster Satz ist lang genug. Zweiter Satz ist lang genug.'
 MODEL = 'k2-fsa/OmniVoice-AutoVoice'
+PORTS = '/api/admin/ports'
 
 
 def test_route_answers_without_a_key_before_the_catch_all() -> None:
@@ -32,6 +34,28 @@ def test_route_answers_without_a_key_before_the_catch_all() -> None:
     assert response.status_code == 200
     assert response.json() == {'schema': 1, 'enabled': False}
     assert response.headers['cache-control'] == 'no-store'
+
+
+def test_ports_need_the_login_and_no_other_site(monkeypatch) -> None:
+    monkeypatch.setattr(g3_tls, '_http', ('0.0.0.0', 8091))
+    monkeypatch.setattr(g3_tls, '_two_ports', None)
+    client = make_client()
+    shown = client.get(PORTS)
+    assert shown.status_code == 200 and shown.headers['cache-control'] == 'no-store'
+    assert shown.json() == {
+        'schema': 1,
+        'http': {'host': '0.0.0.0', 'port': 8091},
+        'https': {'enabled': False, 'port': None, 'saved_port': None, 'default_port': None, 'error': None},
+    }
+    foreign = client.put(PORTS, json={'https_port': 18800}, headers={'Origin': 'http://evil.example'})
+    assert foreign.status_code == 403
+    own = client.put(PORTS, json={'https_port': 18800}, headers={'Origin': 'http://testserver'})
+    assert own.status_code == 409 and own.json()['code'] == 'https_off'
+    assert client.put(PORTS, json={'https_port': 8091}).json()['code'] == 'invalid_port'
+    token = client.post('/api/admin/api-keys', json={'alias': 'ports'}).json()['token']
+    for headers in ({}, {'Authorization': f'Bearer {token}'}):  # a client key is no admin login
+        assert Anonymous(client).get(PORTS, headers=headers).status_code == 401
+        assert Anonymous(client).put(PORTS, json={'https_port': None}, headers=headers).status_code == 401
 
 
 class Server:
@@ -191,6 +215,42 @@ def test_dashboard_stream_over_https_ends_with_the_client(tmp_path) -> None:
                 seen = 0
                 while seen < 2:  # the second snapshot comes while the response is still open
                     seen += next(lines).startswith('event: dashboard.snapshot')
+        server.stop()
+        assert 'Traceback' not in server.output()
+
+
+def test_real_server_changes_its_https_port_under_an_open_dashboard(tmp_path) -> None:
+    with running(tmp_path, G3_TLS_ENABLED='1') as (server, info):
+        plain, secure = server.clients(info)
+        new, file = free_port(), server.data_dir / 'tls-port.json'
+        with plain, secure:
+            assert secure.put(PORTS, json={'https_port': new}).status_code == 401
+            admin_client(plain, secure)
+            foreign = secure.put(PORTS, json={'https_port': new}, headers={'Origin': 'https://evil.example'})
+            assert foreign.status_code == 403
+            assert secure.get('/v1/tls').json() == info and not file.exists()
+            with secure.stream('GET', '/api/admin/dashboard/stream') as dashboard:  # it never ends by itself
+                lines = dashboard.iter_lines()
+                next(lines)
+                answer = secure.put(PORTS, json={'https_port': new}, headers={'Origin': server.https})
+                assert answer.status_code == 200, answer.text
+                assert answer.json() == {
+                    'schema': 1,
+                    'http': {'host': '127.0.0.1', 'port': server.port},
+                    'https': {'enabled': True, 'port': new, 'saved_port': new, 'default_port': server.tls_port,
+                              'error': None},
+                }
+                assert any(line.startswith('event: dashboard.snapshot') for line in lines)  # it goes on
+                with pytest.raises(httpx.ConnectError):
+                    httpx.get(server.https + '/v1/tls', trust_env=False)
+            cookies = secure.cookies
+        assert json.loads(file.read_text(encoding='utf-8')) == {'schema': 1, 'https_port': new}
+        server.stop()
+        assert server.start() == {**info, 'port': new}  # the same certificate and CA
+        with server.clients(info)[1] as secure:
+            secure.base_url, secure.cookies = f'https://127.0.0.1:{new}', cookies  # the login goes on, too
+            assert secure.put(PORTS, json={'https_port': None}).json()['https']['port'] == server.tls_port
+        assert httpx.get(server.http + '/v1/tls', trust_env=False).json() == info and not file.exists()
         server.stop()
         assert 'Traceback' not in server.output()
 

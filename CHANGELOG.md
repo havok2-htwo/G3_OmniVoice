@@ -12,7 +12,9 @@ All notable changes to G3_OmniVoice are recorded here.
   models. The new port opens first and the choice is saved in `data/tls-port.json`, then the old port closes; requests
   that are running there, streams too, are completed. If a step fails, everything stays as it was. The saved port goes
   before `G3_TLS_PORT`; "Reset to default" removes it. Certificate and CA do not change, `GET /v1/tls` reports the new
-  port. The HTTP port is only shown.
+  port. The HTTP port is only shown. A page that was opened over the old HTTPS port links to the new address.
+- Windows: HTTPS no longer takes a port that another program holds on 127.0.0.1 only (`port_unavailable`, or 409
+  `port_in_use` when changing it). Programs on the same machine would have reached the other one.
 
 ### Changed - Details of single requests are kept for 5 minutes at most, longer only while debug recording is on
 

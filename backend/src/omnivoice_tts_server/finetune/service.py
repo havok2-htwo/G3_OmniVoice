@@ -101,10 +101,8 @@ class FinetuneService:
         return WerBenchmarkService._normalize_base_url(override or self.settings.vllm_base_url)
 
     async def _resolve_vllm_model(self, base_url: str, override: str | None) -> str:
-        model = (override or self.settings.vllm_model or '').strip()
-        if model:
-            return model
-        return await self.wer_service._resolve_vllm_model(base_url)
+        picked = override if (override or '').strip() else self.settings.vllm_model
+        return await self.wer_service._resolve_vllm_model(base_url, picked)
 
     async def _chat(self, client: httpx.AsyncClient, base_url: str, model: str, system: str, user: str, *, max_tokens: int) -> str:
         response = await client.post(

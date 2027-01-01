@@ -22,6 +22,7 @@ import httpx
 from . import g3_debug
 from .config import Settings
 from .engines import served_model, switcher_for
+from .llm_model import current_model
 from .model_routing import model_setting
 from .domain.models import (
     BenchmarkCaseRequest,
@@ -2672,6 +2673,7 @@ class WerBenchmarkService:
         sentences, cache_info = await self._generate_sentences(payload)
         run['sentence_cache_hit'] = cache_info['hit']
         run['sentence_cache_key'] = cache_info['key']
+        run['vllm_model'] = cache_info.get('model') or run.get('vllm_model')
         run['fallback_sentence_count'] = int(cache_info.get('fallback_count') or 0)
         run['count'] = len(sentences)
         seed_values = list(run.get('seed_values') or self._seed_values(payload))
@@ -2742,8 +2744,9 @@ class WerBenchmarkService:
             excluded_keys=excluded_keys,
         )
         if cached is not None:
-            fallback_count = int(self.store.wer_sentence_cache[cache_key].get('fallback_count') or 0)
-            return cached, {'hit': True, 'key': cache_key, 'fallback_count': fallback_count}
+            entry = self.store.wer_sentence_cache[cache_key]
+            fallback_count = int(entry.get('fallback_count') or 0)
+            return cached, {'hit': True, 'key': cache_key, 'fallback_count': fallback_count, 'model': entry.get('model')}
 
         if self.settings.runtime_backend.lower() == 'mock' or payload.vllm_base_url.strip().lower() == 'mock':
             sentences: list[str] = []
@@ -2778,7 +2781,7 @@ class WerBenchmarkService:
             return list(sentences), {'hit': False, 'key': cache_key, 'fallback_count': fallback_count}
 
         base_url = self._normalize_base_url(payload.vllm_base_url)
-        model = (payload.vllm_model or '').strip() or await self._resolve_vllm_model(base_url)
+        model = await self._resolve_vllm_model(base_url, payload.vllm_model)
 
         parsed: list[str] = []
         seen: set[str] = set()
@@ -2833,8 +2836,8 @@ class WerBenchmarkService:
             )
         run_count = payload.count
         sentences = parsed[:run_count]
-        self._store_sentence_cache(cache_key, sentences, fallback_count=fallback_count)
-        return list(sentences), {'hit': False, 'key': cache_key, 'fallback_count': fallback_count}
+        self._store_sentence_cache(cache_key, sentences, fallback_count=fallback_count, model=model)
+        return list(sentences), {'hit': False, 'key': cache_key, 'fallback_count': fallback_count, 'model': model}
 
     @staticmethod
     def _is_valid_wer_sentence(sentence: str, *, min_words: int, max_words: int) -> bool:
@@ -3082,9 +3085,12 @@ class WerBenchmarkService:
         cached['hits'] = int(cached.get('hits') or 0) + 1
         return list(sentences)
 
-    def _store_sentence_cache(self, cache_key: str, sentences: list[str], *, fallback_count: int = 0) -> None:
+    def _store_sentence_cache(
+        self, cache_key: str, sentences: list[str], *, fallback_count: int = 0, model: str | None = None
+    ) -> None:
         self.store.wer_sentence_cache[cache_key] = {
             'sentences': list(sentences),
+            'model': model,  # the one that wrote them
             'fallback_count': int(fallback_count),
             'created_at': utcnow(),
             'last_used_at': utcnow(),
@@ -3122,15 +3128,9 @@ class WerBenchmarkService:
         digest = hashlib.sha1(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:16]
         return f'wer_sentences_{count}_{digest}'
 
-    async def _resolve_vllm_model(self, base_url: str) -> str:
+    async def _resolve_vllm_model(self, base_url: str, picked: str | None = None) -> str:
         async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
-            response = await client.get(f'{base_url}/v1/models')
-            response.raise_for_status()
-            data = response.json()
-        models = data.get('data') or []
-        if not models:
-            raise RuntimeError('vLLM returned no models from /v1/models.')
-        return str(models[0].get('id') or models[0].get('model') or '').strip()
+            return await current_model(client, base_url, picked)
 
     @staticmethod
     def _normalize_base_url(value: str) -> str:

@@ -4,6 +4,20 @@ All notable changes to G3_OmniVoice are recorded here.
 
 ## [Unreleased]
 
+### Changed - The language model is always the one that is loaded
+
+- `vllm_model` (env `OMNIVOICE_TTS_VLLM_MODEL`) empty or `auto` means the model that is loaded at `vllm_base_url` right
+  now; this is the default instead of a fixed model name. It is asked again for every speech request that reads a table
+  aloud and every time sentences are written, so a model change there needs no change and no restart here. The first audio
+  waits at most 2 s for the model list; after that the last known model is used.
+- A model picked by hand counts while that server lists it. Once it is gone, the loaded model is used and the log says so;
+  before, tables were only announced (404) and WER runs failed. A WER run names the model that wrote its sentences.
+- After an update: a name saved earlier in `data/runtime_settings.json` still counts as picked by hand, also with an empty
+  environment variable. Choose "Automatic" on the Settings page once and save.
+- Settings: the field "vLLM model" is always a list with "Automatic" on top, and the line below it names the model in use
+  right now, also when the picked one is no longer loaded. Before, an empty field showed the model's name and looked like
+  a fixed choice.
+
 ### Added - Addresses on the dashboard, the HTTPS port can be changed while the server runs (shared G3 module)
 
 - Dashboard: the card "Addresses" shows IP, port and URL of the HTTPS and the HTTP port and the fingerprint of the CA, with copy buttons, to enter the

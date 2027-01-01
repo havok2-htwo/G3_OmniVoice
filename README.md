@@ -313,7 +313,8 @@ their saved values, which take precedence over these defaults.
 - `num_step` 25, guidance 2.0, duration auto, `t_shift` 0.1, position temp 5.0,
   class temp 0.0, audio chunk 30.1 s / threshold 30 s, denoise + prompt
   preprocessing + output postprocessing on, sentence chunking on
-- WER: TTS wave 4, ASR concurrency 16, vLLM model `Qwen/Qwen3.6-35B-A3B-FP8`
+- WER: TTS wave 4, ASR concurrency 16
+- Language model (tables read aloud, WER and training sentences): automatic, always the model that is loaded at the vLLM base URL
 - Text optimization default `off` (`OMNIVOICE_TTS_TEXT_OPTIMIZATION_DEFAULT`), tables and code
   default `off` (`OMNIVOICE_TTS_TABLE_SPEECH_DEFAULT`)
 

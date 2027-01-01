@@ -470,7 +470,7 @@ the text is sent raw, tables and code included, whatever `table_speech` says.
 | omitted / `null` / `""` / `"default"` | admin default `table_speech_default` (default `off`) for public requests; always `off` for benchmark, WER and finetune jobs |
 | `"off"` | as before: the Markdown rules read each table row as a list (`Anna, sieben.`), a closed code fence is skipped |
 | `"announce"` | each table and code block is replaced by a short announcement in the text's language (English when the text is bound to no language; the prose around it stays unchanged then) |
-| `"narrate"` | a table of 1 to 8 rows and 1 to 4 columns is narrated by the configured vLLM (`vllm_base_url`, `vllm_model`); larger and empty tables, code blocks and every narration that fails a check are announced |
+| `"narrate"` | a table of 1 to 8 rows and 1 to 4 columns is narrated by the language model at `vllm_base_url` (the one loaded there, unless `vllm_model` picks one); larger and empty tables, code blocks and every narration that fails a check are announced |
 
 Any other value is rejected with `422` (also as `metadata.table_speech`). Precedence as for
 `text_optimization`: the field, then `metadata.table_speech`, then the admin default.
@@ -1309,7 +1309,7 @@ Common request fields:
   "postprocess_output": true,
   "whisper_base_url": "http://127.0.0.1:7861",
   "vllm_base_url": "http://192.168.20.126:8000",
-  "vllm_model": "Qwen/Qwen3.6-35B-A3B-FP8",
+  "vllm_model": "",
   "wer_concurrency": 4,
   "wer_transcription_concurrency": 16,
   "text_optimization_default": "off",
@@ -1334,6 +1334,11 @@ takes the place of the default entry.
 `OMNIVOICE_TTS_TABLE_SPEECH_DEFAULT`, default `off`); it only acts on requests whose
 text optimization is `deterministic`, and `narrate` uses `vllm_base_url` / `vllm_model`.
 Benchmark, WER and finetune jobs ignore both.
+
+`vllm_model` empty or `"auto"` (default) = always the model that is loaded at `vllm_base_url` right now, the first of
+its `/v1/models`. It is asked again for every speech request that reads a table aloud and every time sentences are
+written, so a model change there needs no change here. A picked name counts while that server lists it; otherwise the
+loaded model is used. When the list does not come in time (2 s before the first audio), the last known model counts.
 
 `runtime_backend` (`omnivoice` | `ming` | `audio8_realistic` | `audio8_preview` | `audio8_mini` | `audio8_onnx` |
 `phonon` | `mock`) different from the active engine

@@ -66,7 +66,7 @@ import {
 import { ActiveModelPanel } from "./ActiveModelPanel";
 import { omnivoiceCatalog, omnivoiceFields, omnivoiceSaved, omnivoiceStates } from "./servedModels";
 import { DataGenerationPanel } from "./DataGenerationPanel";
-import { SettingsFields, pickFields } from "./EngineSettingsFields";
+import { SettingsFields, automaticVllmLabel, pickFields, pickedVllmModel } from "./EngineSettingsFields";
 import { ModelPicker } from "./ModelPicker";
 import { TrainingPanel } from "./TrainingPanel";
 import { ApiKeysPanel, type ApiKeyRow } from "../ApiKeysPanel";
@@ -713,13 +713,13 @@ export function AdminApp() {
     }
   }
 
-  async function loadVllmModels(key = adminKey, baseUrl = settingsDraft?.vllm_base_url || "") {
+  async function loadVllmModels(key = adminKey, baseUrl = settingsDraft?.vllm_base_url || "", quiet = false) {
     if (!key || !baseUrl.trim()) return;
-    setVllmModelsLoading(true);
+    if (!quiet) setVllmModelsLoading(true);
     try {
       const query = `?base_url=${encodeURIComponent(baseUrl)}`;
       const payload = await apiFetch<VllmModelsResponse>(`/api/admin/vllm/models${query}`, { adminKey: key });
-      // An empty vllm_model means "the first model" on the server too, so the draft stays untouched (not dirty).
+      // An empty vllm_model means "the loaded model" on the server too, so the draft stays untouched (not dirty).
       setVllmModels(payload.models || []);
       setVllmModelsError(payload.error || "");
     } catch (loadError) {
@@ -907,7 +907,20 @@ export function AdminApp() {
   // Hash routing (#dashboard, #models, ...); a hidden or unknown tab falls back to Dashboard.
   const [adminTab, setAdminTab] = useHashTab(visibleTabs.map((tab) => tab.id));
   const libraryVoices = customVoices;
-  const settingsFieldContext = { voiceOptions: defaultVoiceOptions, devices: runtimeDeviceOptions, vllmModels, vllmLoading: vllmModelsLoading };
+  const vllmUnsaved = Boolean(settingsDraft && savedSettings) && (
+    pickedVllmModel(settingsDraft?.vllm_model) !== pickedVllmModel(savedSettings?.vllm_model) || settingsDraft?.vllm_base_url !== savedSettings?.vllm_base_url
+  );
+  const settingsFieldContext = { voiceOptions: defaultVoiceOptions, devices: runtimeDeviceOptions, vllmModels, vllmError: vllmModelsError, vllmUnsaved };
+
+  // The model in use is named on these two tabs: while one is open, a model change at the LLM server must show up.
+  const vllmTabOpen = adminTab === "settings" || adminTab === "benchmark";
+  useEffect(() => {
+    if (!adminKey || mustChange || !vllmTabOpen || !settingsDraft?.vllm_base_url) return;
+    const ask = () => { if (!document.hidden) void loadVllmModels(adminKey, settingsDraft.vllm_base_url, true); };
+    ask();
+    const timer = window.setInterval(ask, 30000);
+    return () => window.clearInterval(timer);
+  }, [adminKey, mustChange, vllmTabOpen, settingsDraft?.vllm_base_url]);
 
   useEffect(() => {
     if (!quickVoices.length) {
@@ -1536,7 +1549,7 @@ export function AdminApp() {
           concurrency: settingsDraft.wer_concurrency,
           transcription_concurrency: settingsDraft.wer_transcription_concurrency,
           vllm_base_url: settingsDraft.vllm_base_url,
-          vllm_model: settingsDraft.vllm_model.trim() || null,
+          vllm_model: pickedVllmModel(settingsDraft.vllm_model) || null,
           whisper_base_url: settingsDraft.whisper_base_url || "",
           whisper_path: null,
           language: werLanguage,
@@ -2394,7 +2407,7 @@ export function AdminApp() {
           <p className="hint">vLLM writes sentences, the active engine speaks them, G3 Whisper transcribes them back; the word error rate compares both.</p>
         </div>
         <dl className="kv-list">
-          <div><dt>vLLM</dt><dd className="mono">{settingsDraft.vllm_model || "auto"} @ {settingsDraft.vllm_base_url || "—"}</dd></div>
+          <div><dt>vLLM</dt><dd className="mono">{pickedVllmModel(settingsDraft.vllm_model) || automaticVllmLabel(vllmModels)} @ {settingsDraft.vllm_base_url || "—"}</dd></div>
           <div><dt>Whisper</dt><dd className="mono">{settingsDraft.whisper_base_url || "—"}</dd></div>
           <div><dt>TTS / ASR concurrency</dt><dd>{settingsDraft.wer_concurrency} / {settingsDraft.wer_transcription_concurrency}</dd></div>
         </dl>

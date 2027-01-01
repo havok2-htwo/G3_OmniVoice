@@ -76,7 +76,7 @@ def test_mock_generation_excludes_previous_pool_and_caches_new_pool(tmp_path) ->
     assert first_cache['key'] != second_cache['key']
     assert second_cache['hit'] is False
     assert repeated == second
-    assert repeated_cache == {'hit': True, 'key': second_cache['key'], 'fallback_count': second_cache['fallback_count']}
+    assert repeated_cache == {'hit': True, 'key': second_cache['key'], 'fallback_count': second_cache['fallback_count'], 'model': None}
 
 
 def test_cached_pool_is_rejected_when_it_contains_excluded_or_duplicate_sentences(tmp_path) -> None:
@@ -165,7 +165,7 @@ def test_a_stalled_llm_chunk_is_retried_before_the_template_pool(tmp_path, monke
     assert generate_chunk.await_count == 4
     # A cache hit reports the same fallback count as the run that generated the pool.
     _, repeated = asyncio.run(service._generate_sentences(payload))
-    assert repeated == {'hit': True, 'key': cache_info['key'], 'fallback_count': 0}
+    assert repeated == {'hit': True, 'key': cache_info['key'], 'fallback_count': 0, 'model': 'test-model'}
 
 
 def test_fallback_pool_uses_real_umlauts() -> None:

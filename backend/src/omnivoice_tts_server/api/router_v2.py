@@ -38,6 +38,7 @@ from ..opus_stream import (
     wants_opus_stream,
 )
 from ..config import AUDIO8_SETTINGS_FIELDS, MODEL_OVERRIDE_FIELDS, clean_loaded_models, save_runtime_settings
+from ..llm_model import listed_models, picked_model
 from ..engines import (
     MING_REPO_ID,
     SERVER_SETTINGS_FIELDS,
@@ -1270,7 +1271,7 @@ async def update_admin_settings(request: Request, payload: ServerSettingsUpdateR
     if payload.vllm_base_url is not None:
         settings.vllm_base_url = payload.vllm_base_url
     if payload.vllm_model is not None:
-        settings.vllm_model = payload.vllm_model
+        settings.vllm_model = picked_model(payload.vllm_model)
     if payload.wer_concurrency is not None:
         settings.wer_concurrency = payload.wer_concurrency
     if payload.wer_transcription_concurrency is not None:
@@ -1617,7 +1618,7 @@ async def admin_models(request: Request, storage_path: str | None = None) -> Mod
 async def admin_vllm_models(request: Request, base_url: str | None = None) -> VllmModelsResponse:
     settings = request.app.state.settings
     target_base_url = _normalize_vllm_base_url(base_url or settings.vllm_base_url)
-    selected = settings.vllm_model or None
+    selected = picked_model(settings.vllm_model) or None
     if not target_base_url:
         return VllmModelsResponse(ok=False, base_url='', selected_model=selected, error='Missing vLLM Base URL.')
     if target_base_url.lower() == 'mock' or settings.runtime_backend.lower() == 'mock':
@@ -1630,13 +1631,7 @@ async def admin_vllm_models(request: Request, base_url: str | None = None) -> Vl
             payload = response.json()
     except Exception as exc:
         return VllmModelsResponse(ok=False, base_url=target_base_url, selected_model=selected, error=str(exc))
-    models = []
-    seen: set[str] = set()
-    for item in payload.get('data') or []:
-        model_id = str(item.get('id') or item.get('model') or '').strip()
-        if model_id and model_id not in seen:
-            models.append(model_id)
-            seen.add(model_id)
+    models = listed_models(payload)
     return VllmModelsResponse(ok=bool(models), base_url=target_base_url, models=models, selected_model=selected, error=None if models else 'vLLM returned no models.')
 
 

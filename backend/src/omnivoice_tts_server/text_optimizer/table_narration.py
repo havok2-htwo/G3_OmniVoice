@@ -11,9 +11,9 @@ with its prompts taken verbatim from Genesis3 ``main`` at ``cf935b642`` (2026-12
 * the verbalize user message, token budget hint and token numbers of ``optimizeTtsText``,
 * ``stripFilterArtifacts`` from ``src/runtime/runtimeJsonFilters.ts``.
 
-The call goes to the OpenAI-compatible ``{vllm_base_url}/v1/chat/completions`` of the settings (model
-``vllm_model``, else the first of ``/v1/models``), temperature 0.3, thinking off. The base URL is read as
-the admin vLLM page reads it (a missing ``http://`` is added). Genesis3 streams and falls back to a
+The call goes to the OpenAI-compatible ``{vllm_base_url}/v1/chat/completions`` of the settings (the model
+loaded there, unless ``vllm_model`` picks one: ``llm_model.py``), temperature 0.3, thinking off. The base URL is read
+as the admin vLLM page reads it (a missing ``http://`` is added). Genesis3 streams and falls back to a
 buffered call; OmniVoice makes one buffered call. ``vllm_base_url='mock'`` or the mock engine make no
 HTTP call: the table is then announced. Tests replace :func:`request_narration`.
 
@@ -34,6 +34,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
+from ..llm_model import current_model
 from .jsre import js, js_replace, js_trim
 
 logger = logging.getLogger("omnivoice_tts_server.text_optimizer")
@@ -78,7 +79,7 @@ NARRATION_TEMPERATURE = 0.3
 # Per table; all tables of one request are narrated at the same time. A table whose narration does
 # not arrive in time is announced.
 NARRATION_TIMEOUT_SECONDS = 20.0
-MODELS_TIMEOUT_SECONDS = 10.0
+MODELS_TIMEOUT_SECONDS = 2.0  # the first audio waits for it
 # Narration calls in flight at once in the whole process (all requests together).
 MAX_CONCURRENT_NARRATIONS = 4
 # The reason a qualifying table beyond the per-request limit is announced.
@@ -178,16 +179,7 @@ def narration_available(settings: Any) -> bool:
 
 
 async def _resolve_model(client: httpx.AsyncClient, base_url: str, settings: Any) -> str:
-    configured = str(getattr(settings, "vllm_model", "") or "").strip()
-    if configured:
-        return configured
-    response = await client.get(f"{base_url}/v1/models", timeout=MODELS_TIMEOUT_SECONDS)
-    response.raise_for_status()
-    data = response.json().get("data") or []
-    model = str(data[0].get("id") or "") if data else ""
-    if not model:
-        raise RuntimeError("no model at /v1/models")
-    return model
+    return await current_model(client, base_url, getattr(settings, "vllm_model", ""), timeout=MODELS_TIMEOUT_SECONDS)
 
 
 @dataclass

@@ -166,7 +166,8 @@ class Settings(BaseSettings):
     whisper_base_url: str | None = 'http://127.0.0.1:7861'
     whisper_path: str = ''
     vllm_base_url: str = 'http://192.168.20.126:8000'
-    vllm_model: str = 'Qwen/Qwen3.6-35B-A3B-FP8'
+    # Empty or 'auto' = the model that is loaded at vllm_base_url right now (llm_model.py).
+    vllm_model: str = ''
     wer_concurrency: int = Field(default=4, ge=1, le=64)
     wer_transcription_concurrency: int = Field(default=16, ge=1, le=64)
     # Audio codec tokenizer used by the finetune preprocess step (extract_audio_tokens).

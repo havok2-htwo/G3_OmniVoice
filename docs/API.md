@@ -564,7 +564,7 @@ Common fields:
   "num_step": 18,
   "guidance_scale": 2.0,
   "vllm_base_url": "http://192.168.20.126:8000",
-  "vllm_model": "Qwen/Qwen3.6-35B-A3B-FP8",
+  "vllm_model": "",
   "whisper_base_url": "http://127.0.0.1:7861",
   "wer_concurrency": 4,
   "wer_transcription_concurrency": 16,

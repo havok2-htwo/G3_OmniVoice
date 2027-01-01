@@ -121,7 +121,7 @@ const FIELDS: Partial<Record<SettingKey, FieldDef>> = {
   audio8_onnx_chunk_frames: { kind: "number", label: "Later chunks (frames)", help: "Audio8 ONNX: minimum frames (46 ms each) in the following stream chunks. Default 8. Takes effect when the model loads next.", fallback: 1, shown: 8, min: 1, max: 64, clamp: true },
   whisper_base_url: { kind: "text", label: "Whisper URL", help: "The G3 Whisper server. Host and port are enough, for example http://127.0.0.1:7861 (G3 Whisper on the same machine); a full endpoint such as /transcribe/ works too.", placeholder: "http://127.0.0.1:7861", also: { whisper_path: "" } },
   vllm_base_url: { kind: "text", label: "vLLM base URL", help: "OpenAI-compatible vLLM base URL that writes random WER reference sentences.", placeholder: "http://vllm-host:8000" },
-  vllm_model: { kind: "vllm-model", label: "vLLM model", help: "vLLM model for the WER sentences. Empty = the first model from /v1/models." },
+  vllm_model: { kind: "vllm-model", label: "vLLM model", help: "Language model that reads tables aloud and writes the WER and training sentences. Automatic = always the model loaded there right now, also after a model change. A picked model counts while it is loaded." },
   wer_concurrency: { kind: "number", label: "WER TTS wave", help: "TTS wave size of WER benchmarks. One wave is queued together so the engine sees real batches.", fallback: 1, min: 1, max: 64 },
   wer_transcription_concurrency: { kind: "number", label: "WER ASR concurrency", help: "Whisper parallelism after the audio is generated. On a shared GPU usually 1, so ASR does not slow the TTS batches down.", fallback: 1, min: 1, max: 64 },
   queue_limit: { kind: "number", label: "Queue limit", help: "Maximum number of waiting jobs before new requests are refused with 429.", fallback: 1 },
@@ -159,7 +159,31 @@ export interface SettingsFieldContext {
   voiceOptions: VoiceItem[];
   devices: RuntimeDeviceInfo[];
   vllmModels: string[];
-  vllmLoading: boolean;
+  vllmError: string;
+  /** The draft names another model or address than the saved settings. */
+  vllmUnsaved: boolean;
+}
+
+/** The model picked by hand, or "" for the automatic choice (empty or "auto"), as the server reads it. */
+export function pickedVllmModel(value: string | null | undefined) {
+  const name = (value ?? "").trim();
+  return name.toLowerCase() === "auto" ? "" : name;
+}
+
+/** The line below the field: the model the server uses, in full (the list cuts long names). */
+function vllmInUse(picked: string, { vllmModels: models, vllmError, vllmUnsaved }: SettingsFieldContext) {
+  const when = vllmUnsaved ? "After saving" : "In use now";
+  if (!models.length) {
+    if (!vllmError) return "Asking for the loaded model…";
+    return picked ? `No model list from the LLM server. ${when}: ${picked}` : "No model list from the LLM server right now.";
+  }
+  if (!picked || models.includes(picked)) return `${when}: ${picked || models[0]}`;
+  return `${picked} is not loaded. ${when}: ${models[0]}`;
+}
+
+/** The automatic choice with the model it means right now. */
+export function automaticVllmLabel(models: string[]) {
+  return models.length ? `Automatic (loaded now: ${models[0]})` : "Automatic (the loaded model)";
 }
 
 function voiceValue(voice: VoiceItem) {
@@ -220,14 +244,21 @@ export function SettingsFields({ fields, draft, context, onPatch }: {
             {context.devices.map((device) => <option key={device.id} value={device.id}>{device.label}{device.available ? "" : " (not available)"}</option>)}
           </select>
         );
-      case "vllm-model":
-        return context.vllmModels.length > 1 ? (
-          <select value={draft.vllm_model || context.vllmModels[0]} onChange={(event) => patch(event.target.value)}>
-            {context.vllmModels.map((model) => <option key={model} value={model}>{model}</option>)}
-          </select>
-        ) : (
-          <input value={draft.vllm_model || context.vllmModels[0] || ""} onChange={(event) => patch(event.target.value)} placeholder={context.vllmLoading ? "Loading models…" : "auto (first of /v1/models)"} />
+      case "vllm-model": {
+        const picked = pickedVllmModel(draft.vllm_model);
+        const models = context.vllmModels;
+        const listed = !picked || models.includes(picked);
+        return (
+          <>
+            <select value={picked} onChange={(event) => patch(event.target.value)}>
+              <option value="">Automatic (loaded model)</option>
+              {listed ? null : <option value={picked}>{picked}</option>}
+              {models.map((model) => <option key={model} value={model}>{model}</option>)}
+            </select>
+            <span className="hint">{vllmInUse(picked, context)}</span>
+          </>
         );
+      }
       default:
         return null;
     }

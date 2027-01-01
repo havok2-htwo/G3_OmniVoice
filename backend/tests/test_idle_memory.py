@@ -18,6 +18,7 @@ from omnivoice_tts_server.domain.models import JobStatus, SpeechRequest
 from omnivoice_tts_server.domain.state import STREAM_EVENTS, InMemoryStore
 from omnivoice_tts_server.runtime_v2 import BatchSynthesisItem, MockSynthesizer
 from omnivoice_tts_server.services_v2 import EventHub, QueueService
+from test_app import make_wav_bytes, wav_data_url
 from test_concurrent_stream_queue import FakeConcurrentSynth
 
 TEXT = 'Geheimer Satz für Frau Beispiel.'
@@ -56,7 +57,7 @@ def test_the_waiting_queue_worker_holds_nothing_of_the_last_job(tmp_path, monkey
     queue = QueueService(store, synth, EventHub(store), Settings(data_dir=tmp_path, batch_wait_ms=0, sentence_chunking=True))
 
     async def speak() -> list[weakref.ref]:
-        job = await queue.submit(SpeechRequest(input=f'{TEXT} {TEXT} {TEXT}', stream=stream, ref_audio='data:audio/wav;base64,AAAA',
+        job = await queue.submit(SpeechRequest(input=f'{TEXT} {TEXT} {TEXT}', stream=stream, ref_audio=wav_data_url(make_wav_bytes()),
                                                ref_text=TEXT), stream_consumer=STREAM_EVENTS if stream else None)
         await asyncio.wait_for(queue.wait_for_completion(job.job_id), 10)
         assert job.status == (JobStatus.failed if 'failing' in kind else JobStatus.completed)

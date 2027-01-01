@@ -29,7 +29,6 @@ Set `vram_budget_mb <= 0` to disable budgeting (unbounded, old behaviour).
 from __future__ import annotations
 
 import io
-import os
 import wave
 from typing import Any
 
@@ -45,7 +44,7 @@ MB_PER_SEQUENCE_SECOND = 42.0
 # Prompt length reserved when sizing one sequence (the voice is not known while the text
 # is split, e.g. in the text preview); the 14.4 s Sonja reference fits.
 CHUNK_PROMPT_ALLOWANCE_SECONDS = 15.0
-# Prompt length counted when a reference cannot be measured (ref_audio URL, broken file).
+# Prompt length counted when a reference cannot be measured.
 DEFAULT_PROMPT_SECONDS = 15.0
 
 MIN_CHUNK_CHARS = 240              # never split shorter than this
@@ -83,8 +82,8 @@ def max_chars_per_chunk(vram_budget_mb: int | float | None) -> int:
     return max(MIN_CHUNK_CHARS, int(sequence_s / EST_AUDIO_SECONDS_PER_CHAR))
 
 
-def prompt_audio_seconds(audio: bytes | str | None) -> float:
-    """Length of a voice-clone reference in seconds: WAV/FLAC/... bytes or a local path.
+def prompt_audio_seconds(audio: bytes | None) -> float:
+    """Length of a voice-clone reference in seconds from WAV/FLAC/... bytes.
 
     The engine's prompt preprocessing only removes silence (with ref_text given it never
     cuts long audio), so the file length is an upper bound of what each item carries
@@ -93,9 +92,7 @@ def prompt_audio_seconds(audio: bytes | str | None) -> float:
     """
     if not audio:
         return 0.0
-    if isinstance(audio, str) and not os.path.isfile(audio):
-        return DEFAULT_PROMPT_SECONDS
-    source: Any = io.BytesIO(audio) if isinstance(audio, (bytes, bytearray)) else audio
+    source = io.BytesIO(audio)
     try:
         import soundfile
 
@@ -105,8 +102,7 @@ def prompt_audio_seconds(audio: bytes | str | None) -> float:
     except Exception:
         pass
     try:
-        if isinstance(source, io.BytesIO):
-            source.seek(0)
+        source.seek(0)
         with wave.open(source, 'rb') as wav_file:
             if wav_file.getframerate() > 0:
                 return wav_file.getnframes() / float(wav_file.getframerate())

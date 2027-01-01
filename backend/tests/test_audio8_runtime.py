@@ -3,7 +3,6 @@ paths the queue relies on. The lifecycle itself is tested with Ming in test_ming
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 from types import SimpleNamespace
 
@@ -16,8 +15,10 @@ from omnivoice_tts_server.audio8.voice_cache import voice_cache_folder, voice_ta
 from omnivoice_tts_server.audio8_runtime import Audio8Synthesizer
 from omnivoice_tts_server.capacity import audio8_capacity_profile, audio8_onnx_capacity_profile
 from omnivoice_tts_server.config import Settings
+from omnivoice_tts_server.domain.models import SpeechRequest
 from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord, utcnow
 from omnivoice_tts_server.runtime_v2 import BatchSynthesisItem
+from test_app import wav_data_url
 from test_ming_runtime import FakeStream, _wav_bytes
 
 
@@ -208,15 +209,15 @@ def test_stream_batch_seeds_voices_and_markers(env) -> None:
 def test_a_bad_reference_fails_only_its_item_with_a_neutral_message(env) -> None:
     results = asyncio.run(_collect(env.make(), [
         _item(0, 'Gut.'),
-        _item(1, 'Kaputt.', voice=None, ref_audio='!!not base64!!', ref_text='Referenz.'),
+        _item(1, 'Kaputt.', voice=None, ref_audio=_wav_bytes()),
     ]))
     finished = {r.sentence_index: r for r in results if r.sentence_finished}
     assert finished[0].error is None
-    assert 'ref_audio' in finished[1].error and 'Ming' not in finished[1].error
+    assert 'ref_text' in finished[1].error and 'Ming' not in finished[1].error
 
 
 def test_ref_text_is_required_and_named_for_the_right_engine(env) -> None:
-    results = asyncio.run(_collect(env.make(), [_item(0, 'x', voice=None, ref_audio='AAAA')]))
+    results = asyncio.run(_collect(env.make(), [_item(0, 'x', voice=None, ref_audio=_wav_bytes())]))
     assert 'Audio8 Realistic 0.6B voice cloning requires ref_text' in results[0].error
 
 
@@ -244,9 +245,11 @@ def test_the_cpu_engine_gets_the_saved_voice_and_a_reference_of_a_request_stays_
     asyncio.run(synth.ensure_model(None))
     engine = FakeEngine.instances[-1]
     assert engine.voice_kwargs[-1] == {'voice_id': 'voice_sonja'}
-    inline = 'data:audio/wav;base64,' + base64.b64encode(_wav_bytes()).decode('ascii')
-    synth._prompt_for(engine, SimpleNamespace(voice='nobody', ref_audio=inline, ref_text='Inline.'))
+    raw = _wav_bytes()
+    request = SpeechRequest(ref_audio=wav_data_url(raw), ref_text='Inline.')
+    prompt = synth._prompt_for(engine, request)
     assert engine.voice_kwargs[-1] == {'voice_id': None}
+    assert prompt.key.split('|')[3] == hashlib.sha256(raw).hexdigest()
 
 
 def test_the_gpu_engines_keep_no_voice_on_disk(env) -> None:

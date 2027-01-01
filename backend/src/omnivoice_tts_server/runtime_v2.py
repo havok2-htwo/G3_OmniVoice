@@ -1638,27 +1638,28 @@ class OmniVoiceSynthesizer:
             if not ref_text:
                 raise RuntimeError('OmniVoice cloning requires ref_text with ref_audio.')
             # Prefixed with the checkpoint: releasing one model drops only its prompts.
-            key = self._prompt_cache_prefix() + '|' + hashlib.sha1(
-                '|'.join(
-                    [self._loaded_model_id or '', request.ref_audio, ref_text, str(self._preprocess_prompt_enabled())]
-                ).encode('utf-8')
+            fingerprint = hashlib.sha256(request.ref_audio).hexdigest()
+            preprocess = self._preprocess_prompt_enabled()
+            key = self._prompt_cache_prefix() + '|inline|' + fingerprint + '|' + hashlib.sha256(
+                f'{preprocess}|{ref_text}'.encode('utf-8')
             ).hexdigest()
             cached = self.store.prompt_cache.get(key)
             if cached is not None:
                 self._request_prompts.used(key)
                 return cached
+            audio = self._audio_bytes_to_prompt_audio(request.ref_audio, mono=True)
             if hasattr(self._model, 'create_voice_clone_prompt'):
                 prompt = self._model.create_voice_clone_prompt(
-                    ref_audio=request.ref_audio,
+                    ref_audio=audio,
                     ref_text=ref_text,
-                    preprocess_prompt=self._preprocess_prompt_enabled(),
+                    preprocess_prompt=preprocess,
                 )
                 if isinstance(prompt, list):
                     prompt = prompt[0]
                 self.store.prompt_cache[key] = prompt
                 self._request_prompts.used(key)
                 return prompt
-            return {'ref_audio': request.ref_audio, 'ref_text': ref_text}
+            return {'ref_audio': audio, 'ref_text': ref_text}
 
         raise RuntimeError('Base voice cloning requires a saved custom voice profile or ref_audio + ref_text.')
 
@@ -1670,7 +1671,7 @@ class OmniVoiceSynthesizer:
             if from_request:
                 self._request_prompts.used(key)
             return cached
-        audio = self._audio_bytes_to_prompt_audio(profile)
+        audio = self._audio_bytes_to_prompt_audio(profile.audio_bytes or b'')
         if hasattr(self._model, 'create_voice_clone_prompt'):
             prompt = self._model.create_voice_clone_prompt(
                 ref_audio=audio,
@@ -1712,11 +1713,13 @@ class OmniVoiceSynthesizer:
                 return profile
         return None
 
-    def _audio_bytes_to_prompt_audio(self, profile: VoiceProfileRecord) -> tuple[Any, int]:
+    def _audio_bytes_to_prompt_audio(self, raw: bytes, *, mono: bool = False) -> tuple[Any, int]:
         if self._soundfile is None:
             self._load_runtime_dependencies()
-        buffer = io.BytesIO(profile.audio_bytes or b'')
+        buffer = io.BytesIO(raw)
         audio, sample_rate = self._soundfile.read(buffer, dtype='float32', always_2d=False)
+        if mono and audio.ndim > 1:
+            audio = audio.mean(axis=1)
         if self._torch is not None:
             audio = self._torch.as_tensor(audio, dtype=self._torch.float32)
         return audio, int(sample_rate)

@@ -3,6 +3,7 @@ Debug on: it stays and debug.log records it. The switch itself is tested in test
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -19,7 +20,7 @@ from omnivoice_tts_server.config import Settings
 from omnivoice_tts_server.domain.models import JobStatus, SpeechRequest, TaskType
 from omnivoice_tts_server.domain.state import InMemoryStore, JobRecord, VoiceProfileRecord, new_id, utcnow
 from omnivoice_tts_server.runtime_v2 import OMNIVOICE_BASE_ALIAS, BatchSynthesisItem, OmniVoiceSynthesizer
-from test_app import make_client, make_wav_bytes, wait_for_admin_job_status
+from test_app import make_client, make_wav_bytes, wait_for_admin_job_status, wav_data_url
 from test_audio8_runtime import FakeEngine as FakeAudio8Engine
 from test_audio8_runtime import _collect as collect_audio8
 from test_audio8_runtime import _item as audio8_item
@@ -91,6 +92,23 @@ def test_a_finished_job_is_kept_for_five_minutes_and_then_gone_with_its_audio(cl
     assert client.get(f'/api/admin/jobs/{job_id}').status_code == 404
     assert client.get('/api/admin/jobs').json() == []
     assert client.get('/api/admin/snapshot').status_code == 200
+
+
+def test_reference_recording_is_excluded_from_debug_and_request_serialization(client, caplog) -> None:
+    _switch(client, on=True)
+    sample = wav_data_url(make_wav_bytes())
+    with caplog.at_level(logging.DEBUG):
+        response = client.post('/api/v1/synthesize', json={
+            'input': 'Hallo.', 'task_type': 'Base', 'ref_audio': sample, 'ref_text': SECRET,
+        })
+    assert response.status_code == 200, response.text
+    job = client.app.state.store.jobs[response.json()['job_id']]
+    assert 'ref_audio' not in job.request.model_dump()
+    assert 'ref_audio=' not in repr(job.request)
+    assert sample not in caplog.text
+    debug_log = (client.app.state.settings.data_dir / 'debug.log').read_text(encoding='utf-8')
+    assert SECRET in debug_log
+    assert sample not in debug_log and 'ref_audio' not in debug_log
 
 
 def test_waiting_and_running_jobs_are_never_dropped_and_every_ended_kind_is(client) -> None:
@@ -323,7 +341,7 @@ def test_omnivoice_forgets_the_voice_of_a_single_request(tmp_path, monkeypatch) 
 
     render(voice='voice_test')
     saved = set(store.prompt_cache)
-    render(ref_audio='data:audio/wav;base64,AAAA', ref_text=SECRET)
+    render(ref_audio=wav_data_url(make_wav_bytes()), ref_text=SECRET)
     render(voice='voice_test', ref_text='Eigener Text.')
     assert len(store.prompt_cache) == len(saved) + 2
     synth.prune_request_prompts(285)
@@ -343,30 +361,34 @@ def test_two_recordings_that_start_alike_are_two_voices(tmp_path, monkeypatch) -
     install_fake_omnivoice(monkeypatch)
     synth = OmniVoiceSynthesizer(settings=make_settings(tmp_path), store=InMemoryStore(max_queue_size=8))
     asyncio.run(synth.ensure_model(OMNIVOICE_BASE_ALIAS))
-    head = 'data:audio/wav;base64,' + 'A' * 400
-    for tail in ('AAAA', 'BBBB', 'AAAA'):
-        request = SpeechRequest(input='Hallo.', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, ref_audio=head + tail,
+    first = make_wav_bytes()
+    second = first[:-2] + b'\x00\x40'
+    for raw in (first, second, first):
+        request = SpeechRequest(input='Hallo.', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, ref_audio=wav_data_url(raw),
                                 ref_text='Gleicher Text.')
         run_render(synth, [BatchSynthesisItem(job_id='j', sentence_index=0, text='Hallo.', request=request)])
     prompts = [call['voice_clone_prompt'][0] for call in FakeOmniVoiceModel.instances[-1].calls]
     assert prompts[0] is prompts[2] and prompts[0] is not prompts[1]
+    samples, sample_rate = prompts[1]['ref_audio']
+    assert sample_rate == 24_000 and float(samples[-1]) == 0.5
+    cache_hashes = {key.split('|inline|', 1)[1].split('|', 1)[0] for key in synth.store.prompt_cache if '|inline|' in key}
+    assert cache_hashes == {hashlib.sha256(raw).hexdigest() for raw in (first, second)}
 
 
 @pytest.mark.parametrize('engine', ['ming', 'audio8_realistic', 'audio8_onnx'])
-def test_ming_and_audio8_forget_the_voice_of_a_single_request(request, tmp_path, engine) -> None:
+def test_ming_and_audio8_forget_the_voice_of_a_single_request(request, engine) -> None:
     if engine == 'ming':
         synth, item, collect, engines = request.getfixturevalue('synth_env').make(), ming_item, collect_ming, FakeMingEngine
     else:
         synth, item, collect, engines = (request.getfixturevalue('audio8_env').make(engine), audio8_item, collect_audio8,
                                          FakeAudio8Engine)
-    ref = tmp_path / 'ref.wav'
-    ref.write_bytes(_wav_bytes(0.25))
+    ref = _wav_bytes(0.25)
     asyncio.run(synth.ensure_model(None))
     asyncio.run(collect(synth, [item(0, 'Eins.')]))
     voices = engines.instances[-1].voices
     saved = set(voices)
     assert saved
-    asyncio.run(collect(synth, [item(0, 'Zwei.', voice=None, ref_audio=str(ref), ref_text=SECRET),
+    asyncio.run(collect(synth, [item(0, 'Zwei.', voice=None, ref_audio=ref, ref_text=SECRET),
                                 item(1, 'Drei.', ref_text='Eigener Text.')]))
     assert len(voices) == len(saved) + 2
     synth.prune_request_prompts(285)

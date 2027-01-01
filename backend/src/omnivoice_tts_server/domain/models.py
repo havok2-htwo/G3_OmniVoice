@@ -6,8 +6,9 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, WithJsonSchema, field_validator, model_validator
 
+from ..reference_audio import WAV_DATA_URL_PREFIX, decode_reference_audio
 from ..text_optimizer.modes import parse_table_speech_mode, parse_text_optimization_mode
 
 if TYPE_CHECKING:
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 TextOptimizationMode = Literal['off', 'deterministic']
 # Tables and code blocks with text_optimization 'deterministic' (Genesis3 ttsTableSpeech).
 TableSpeechMode = Literal['off', 'announce', 'narrate']
+ReferenceAudio = Annotated[bytes, WithJsonSchema({'type': 'string', 'pattern': f'^{WAV_DATA_URL_PREFIX}'})]
 
 # Upper bounds (seconds) for the per-request silence padding / fade that metadata may
 # forward to omnivoice >= 0.2 (upstream default 0.1 s each).
@@ -146,7 +148,7 @@ class SpeechRequest(BaseModel):
     response_format: str = 'wav'
     speed: float = 1.0
     stream: bool = False
-    ref_audio: str | None = None
+    ref_audio: ReferenceAudio | None = Field(default=None, exclude=True, repr=False)
     ref_text: str | None = None
     x_vector_only_mode: bool = False
     seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
@@ -174,6 +176,15 @@ class SpeechRequest(BaseModel):
     # full: reference latents + transcript + speaker embedding; speaker: speaker embedding only;
     # auto / None: ming_runtime.resolve_reference_mode decides.
     reference_mode: ReferenceMode | None = None
+
+    @field_validator('ref_audio', mode='before')
+    @classmethod
+    def _validate_reference_audio(cls, value: Any, info: ValidationInfo) -> bytes | None:
+        if value is None:
+            return None
+        if info.data.get('voice') is not None:
+            raise ValueError('Use either voice or ref_audio. The two fields cannot be combined.')
+        return decode_reference_audio(value)
 
     @model_validator(mode='before')
     @classmethod

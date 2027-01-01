@@ -14,9 +14,11 @@ import soundfile
 
 from omnivoice_tts_server import ming_runtime
 from omnivoice_tts_server.config import Settings
+from omnivoice_tts_server.domain.models import SpeechRequest
 from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord, utcnow
 from omnivoice_tts_server.ming_runtime import MING_BASE_ALIAS, MingSynthesizer, ming_language
 from omnivoice_tts_server.runtime_v2 import BatchSynthesisItem
+from test_app import wav_data_url
 
 _END = object()
 
@@ -255,31 +257,35 @@ def test_router_cache_clear_drops_the_encoded_prompts(synth_env) -> None:
     assert engine.dropped == [key], 'no further drops while the cache marker stays'
 
 
-def test_inline_reference_audio_and_no_voice(synth_env, tmp_path) -> None:
+def test_inline_reference_audio_and_no_voice(synth_env) -> None:
     synth = synth_env.make()
     asyncio.run(synth.ensure_model(None))
     engine = FakeEngine.instances[-1]
-    ref = tmp_path / 'ref.wav'
-    ref.write_bytes(_wav_bytes(0.25, 16_000))
+    raw = _wav_bytes(0.25, 16_000)
+    sample = wav_data_url(raw)
+    request = SpeechRequest(ref_audio=sample, ref_text='Referenz.')
     asyncio.run(_collect(synth, [
-        _item(0, 'Inline.', voice=None, ref_audio=str(ref), ref_text='Referenz.'),
+        BatchSynthesisItem(job_id='job', sentence_index=0, text='Inline.', request=request),
         _item(1, 'Ohne Stimme.', voice='Auto Voice'),
     ]))
     inline, plain = engine.submitted
     assert inline['prompt'].key.split('|')[2] == 'inline' and inline['prompt'].sample_rate == 16_000
+    assert inline['prompt'].key.split('|')[3] == hashlib.sha256(raw).hexdigest()
     assert plain['prompt'] is None
-    results = asyncio.run(_collect(synth, [_item(0, 'x', voice=None, ref_audio=str(ref))]))
+    request_without_text = request.model_copy(update={'ref_text': None})
+    item = BatchSynthesisItem(job_id='job', sentence_index=0, text='x', request=request_without_text)
+    results = asyncio.run(_collect(synth, [item]))
     assert len(results) == 1 and results[0].sentence_finished and 'ref_text' in results[0].error
     with pytest.raises(RuntimeError, match='ref_text'):
-        asyncio.run(synth.render_batch([_item(0, 'x', voice=None, ref_audio=str(ref))]))
+        asyncio.run(synth.render_batch([item]))
 
 
 def test_a_bad_voice_fails_only_its_own_item(synth_env) -> None:
-    """A batch mixes unrelated requests: undecodable ref_audio of one item must not fail the others."""
+    """A batch mixes unrelated requests: a missing reference transcript must not fail the others."""
     synth = synth_env.make()
     results = asyncio.run(_collect(synth, [
         _item(0, 'Gut.', job_id='good'),
-        _item(0, 'Kaputt.', job_id='bad', voice=None, ref_audio='!!not base64!!', ref_text='Referenz.'),
+        _item(0, 'Kaputt.', job_id='bad', voice=None, ref_audio=_wav_bytes()),
         _item(1, 'Auch gut.', job_id='good'),
     ]))
     engine = FakeEngine.instances[-1]
@@ -287,7 +293,7 @@ def test_a_bad_voice_fails_only_its_own_item(synth_env) -> None:
     finished = {(r.job_id, r.sentence_index): r for r in results if r.sentence_finished}
     assert set(finished) == {('good', 0), ('bad', 0), ('good', 1)}
     assert finished[('good', 0)].error is None and finished[('good', 1)].error is None
-    assert 'ref_audio' in finished[('bad', 0)].error
+    assert 'ref_text' in finished[('bad', 0)].error
     assert sum(len(r.pcm) for r in results if r.job_id == 'good') > 0
     assert not any(r.pcm for r in results if r.job_id == 'bad')
 

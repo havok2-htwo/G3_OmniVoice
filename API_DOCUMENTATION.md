@@ -256,6 +256,13 @@ Notes:
 - `model` defaults to the active runtime model.
 - `task_type` is inferred from the selected model when omitted.
 - `voice` is a saved custom voice id for `Base` clone requests.
+- For a one-request clone on OmniVoice, Ming or Audio8, use `task_type: "Base"` with `ref_audio` and the
+  corresponding transcript in `ref_text`. Encode the WAV file bytes as standard base64 and prefix them with
+  `data:audio/wav;base64,`. The WAV may be at most **1 MB (1,000,000 decoded bytes)** and **10 seconds**.
+  Leave `voice` out or set it to `null`. Paths, remote URLs, invalid audio, oversized samples and a request
+  that combines `voice` with `ref_audio` return HTTP `422`. The reference recording is excluded from logs
+  and debug output. With debug recording off, its cached voice prompt expires within five minutes of last use.
+  Use the multipart `POST /api/admin/voices` upload to save a voice for reuse.
 - `seed` and `default_seed` are optional integers from `0` to `2147483647`. The server tries `seed`, the voice's
   seed for the active engine, then `default_seed`. With all three absent, OmniVoice samples without a fixed seed,
   Phonon uses its own default, and Ming and all four Audio8 variants use seed `0`. Mock resolves the OmniVoice

@@ -20,6 +20,7 @@ from omnivoice_tts_server.domain.models import SpeechRequest
 from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord
 from omnivoice_tts_server.prompt_batch import split_sentences
 from omnivoice_tts_server.services_v2 import EventHub, QueueService
+from test_app import make_wav_bytes, wav_data_url
 
 GERMAN_TEXT = 'Am 24.09.2026 um 14:30 Uhr kostet es 29,90 €. Tel. 0341 1234567, ca. 5 km entfernt.'
 SPOKEN_GERMAN = (
@@ -130,7 +131,7 @@ def test_ref_text_and_instructions_are_never_touched(tmp_path) -> None:
     queue, _ = make_queue(tmp_path)
     request = SpeechRequest(
         input='Um 9 Uhr.',
-        ref_audio='data:audio/wav;base64,UklGRg==',
+        ref_audio=wav_data_url(make_wav_bytes()),
         ref_text='Referenz am 3.10. um 9 Uhr.',
         instructions='female, low pitch',
         language='de',

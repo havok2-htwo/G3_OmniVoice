@@ -17,8 +17,6 @@ Output is PCM16 mono at ``ming_output_sample_rate`` (24 kHz by default: the clie
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import gc
 import hashlib
 import io
@@ -148,24 +146,6 @@ def _decode_audio(raw: bytes) -> tuple[np.ndarray, int]:
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
     return audio, int(sample_rate)
-
-
-def _ref_audio_bytes(ref_audio: str) -> bytes:
-    """Bytes of an inline reference: a local file path or a (data URI) base64 string."""
-    value = ref_audio.strip()
-    if value.startswith('data:'):
-        value = value.split(',', 1)[1] if ',' in value else ''
-    else:
-        path = Path(value)
-        try:
-            if len(value) < 4096 and path.is_file():
-                return path.read_bytes()
-        except OSError:
-            pass
-    try:
-        return base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise RuntimeError('ref_audio must be a readable local file path or base64 audio.') from exc
 
 
 def _default_engine_factory(**kwargs: Any) -> Any:
@@ -547,9 +527,9 @@ class MingSynthesizer:
             if not ref_text:
                 raise RuntimeError(f'{self.engine_label} voice cloning requires ref_text with ref_audio.')
             self._sync_voice_cache(engine)
-            raw = _ref_audio_bytes(ref_audio)
-            key = '|'.join([self.engine_id, self.model_id, 'inline', hashlib.sha1(raw).hexdigest(), ref_text])
-            prompt = self._voice_prompt(engine, key, raw, ref_text)
+            fingerprint = hashlib.sha256(ref_audio).hexdigest()
+            key = '|'.join([self.engine_id, self.model_id, 'inline', fingerprint, ref_text])
+            prompt = self._voice_prompt(engine, key, ref_audio, ref_text)
             self._request_prompts.used(key)
             return prompt
         return None

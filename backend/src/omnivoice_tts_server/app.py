@@ -156,7 +156,7 @@ def _json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
+        return {key: _json_safe(item) for key, item in value.items() if key != 'ref_audio'}
     if isinstance(value, (list, tuple)):
         return [_json_safe(item) for item in value]
     return value
@@ -397,8 +397,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_error_handler(_: Request, exc: RequestValidationError):
-        # FastAPI's default 422 echoes the input; a body with Infinity/NaN (Starlette's
-        # json.loads accepts them) would then fail to serialise and turn into a 500.
-        return JSONResponse(status_code=422, content={'detail': _json_safe(jsonable_encoder(exc.errors()))})
+        # A field error may hold the recording itself. Object errors may hold it by key.
+        # Keep _json_safe here as Starlette's JSON parser also accepts non-finite floats.
+        errors = [
+            {key: value for key, value in error.items() if key != 'input'} if 'ref_audio' in error.get('loc', ()) else error
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={'detail': _json_safe(jsonable_encoder(errors))})
 
     return app

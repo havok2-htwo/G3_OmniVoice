@@ -24,6 +24,7 @@ from omnivoice_tts_server.domain.state import InMemoryStore, VoiceProfileRecord
 from omnivoice_tts_server.prompt_batch import split_sentences
 from omnivoice_tts_server.services_v2 import EventHub, QueueService
 from omnivoice_tts_server.voice_presets import PRESETS_DIR
+from test_app import wav_data_url
 
 SONJA_PROMPT_S = 14.45
 SONJA_V2_PROMPT_S = 8.21
@@ -134,22 +135,17 @@ def test_item_seconds_add_the_prompt() -> None:
     assert estimate_item_seconds('a' * 100, -3.0) == estimate_audio_seconds('a' * 100)
 
 
-def test_prompt_audio_seconds_reads_wav_bytes_and_paths(tmp_path) -> None:
+def test_prompt_audio_seconds_reads_wav_bytes() -> None:
     assert prompt_audio_seconds(make_wav_bytes(2.5)) == pytest.approx(2.5)
     assert prompt_audio_seconds(make_wav_bytes(3.0, sample_rate=16_000)) == pytest.approx(3.0)
-    path = tmp_path / 'ref.wav'
-    path.write_bytes(make_wav_bytes(1.5))
-    assert prompt_audio_seconds(str(path)) == pytest.approx(1.5)
     assert prompt_audio_seconds((PRESETS_DIR / 'sonjav2.wav').read_bytes()) == pytest.approx(SONJA_V2_PROMPT_S, abs=0.05)
     assert prompt_audio_seconds((PRESETS_DIR / 'sonja.wav').read_bytes()) == pytest.approx(SONJA_PROMPT_S, abs=0.05)
 
 
-def test_prompt_audio_seconds_fallbacks(tmp_path) -> None:
+def test_prompt_audio_seconds_fallbacks() -> None:
     assert prompt_audio_seconds(None) == 0.0
     assert prompt_audio_seconds(b'') == 0.0
     assert prompt_audio_seconds(b'RIFF-not-really') == DEFAULT_PROMPT_SECONDS
-    assert prompt_audio_seconds('https://example.invalid/ref.wav') == DEFAULT_PROMPT_SECONDS
-    assert prompt_audio_seconds(str(tmp_path / 'missing.wav')) == DEFAULT_PROMPT_SECONDS
 
 
 def test_max_chars_per_chunk_reserves_the_prompt() -> None:
@@ -224,14 +220,16 @@ def test_submit_records_the_prompt_seconds_per_request(tmp_path) -> None:
         auto_job = await queue.submit(
             SpeechRequest(input=SENTENCE, model='k2-fsa/OmniVoice-AutoVoice', task_type=TaskType.custom_voice)
         )
-        url_job = await queue.submit(SpeechRequest(input=SENTENCE, ref_audio='https://example.invalid/a.wav', ref_text='Hallo.'))
-        return [queue.store.request_states[job.job_id].prompt_seconds for job in (long_job, short_job, auto_job, url_job)]
+        inline_job = await queue.submit(
+            SpeechRequest(input=SENTENCE, ref_audio=wav_data_url(make_wav_bytes(1.5)), ref_text='Hallo.')
+        )
+        return [queue.store.request_states[job.job_id].prompt_seconds for job in (long_job, short_job, auto_job, inline_job)]
 
-    long_s, short_s, auto_s, url_s = asyncio.run(run())
+    long_s, short_s, auto_s, inline_s = asyncio.run(run())
     assert long_s == pytest.approx(SONJA_PROMPT_S)
     assert short_s == pytest.approx(SONJA_V2_PROMPT_S)
     assert auto_s == 0.0
-    assert url_s == DEFAULT_PROMPT_SECONDS
+    assert inline_s == pytest.approx(1.5)
 
 
 def test_planner_counts_each_items_prompt(tmp_path) -> None:

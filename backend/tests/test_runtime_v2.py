@@ -26,6 +26,7 @@ from omnivoice_tts_server.voice_design import (
     DEFAULT_VOICE_DESIGN_INSTRUCT,
     normalize_voice_design_instruct,
 )
+from test_app import wav_data_url
 
 
 def make_settings(tmp_path: Path, **overrides) -> Settings:
@@ -309,7 +310,8 @@ def test_batch_group_keys_separate_clone_design_and_auto(tmp_path) -> None:
         SpeechRequest(input='A', model=OMNIVOICE_DESIGN_ALIAS, task_type=TaskType.voice_design, instructions='female')
     )
     clone_key = queue._group_key_for_request(
-        SpeechRequest(input='A', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, ref_audio='sample.wav', ref_text='Hallo')
+        SpeechRequest(input='A', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base,
+                      ref_audio=wav_data_url(make_wav_bytes()), ref_text='Hallo')
     )
 
     assert len({auto_key, design_key, clone_key}) == 3

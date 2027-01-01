@@ -129,14 +129,67 @@ def test_wer_tolerates_orthographic_variants(reference: str, hypothesis: str) ->
     assert wer['word_errors'] == 0
 
 
-def make_wav_bytes() -> bytes:
+def make_wav_bytes(frames: int = 2_400, sample_rate: int = 24_000) -> bytes:
     buffer = io.BytesIO()
     with wave.open(buffer, 'wb') as wav_file:
         wav_file.setnchannels(1)
         wav_file.setsampwidth(2)
-        wav_file.setframerate(24_000)
-        wav_file.writeframes(b'\x00\x00' * 2400)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(b'\x00\x00' * frames)
     return buffer.getvalue()
+
+
+def wav_data_url(raw: bytes) -> str:
+    return 'data:audio/wav;base64,' + base64.b64encode(raw).decode('ascii')
+
+
+@pytest.mark.parametrize(('frames', 'sample_rate'), [(240_000, 24_000), (499_978, 50_000)])
+def test_synthesis_accepts_wav_reference_and_keeps_decoded_bytes(frames, sample_rate) -> None:
+    raw = make_wav_bytes(frames, sample_rate)
+    client = make_client()
+    try:
+        response = client.post('/api/v1/synthesize', json={
+            'input': 'Hallo.', 'task_type': 'Base', 'ref_audio': wav_data_url(raw), 'ref_text': 'Referenz.',
+        })
+        assert response.status_code == 200, response.text
+        job = client.app.state.store.jobs[response.json()['job_id']]
+        assert job.request.ref_audio == raw
+    finally:
+        client.__exit__(None, None, None)
+        client._temp_data_dir.cleanup()
+
+
+@pytest.mark.parametrize('route', ['/api/v1/synthesize', '/api/v1/synthesize/stream', '/v1/audio/speech', '/v1/jobs'])
+def test_synthesis_rejects_bad_reference_before_queuing(route, tmp_path) -> None:
+    raw = make_wav_bytes()
+    path = tmp_path / 'real.wav'
+    path.write_bytes(raw)
+    samples = [
+        (wav_data_url(make_wav_bytes(240_001)), None, '10 seconds'),
+        (wav_data_url(make_wav_bytes(499_979, 50_000)), None, '1 MB'),
+        (wav_data_url(b'not a WAV recording'), None, 'WAV recording'),
+        (wav_data_url(raw[:-2]), None, 'WAV recording'),
+        ('data:audio/wav;base64,@!', None, 'valid base64'),
+        (str(path), None, 'File paths and remote URLs'),
+        ('https://example.invalid/real.wav', None, 'File paths and remote URLs'),
+        (wav_data_url(raw), 'Auto Voice', 'either voice or ref_audio'),
+    ]
+    client = make_client()
+    try:
+        for sample, voice, message in samples:
+            response = client.post(route, json={
+                'input': 'Hallo.', 'task_type': 'Base', 'ref_audio': sample, 'ref_text': 'Referenz.', 'voice': voice,
+            })
+            assert response.status_code == 422, response.text
+            error = response.json()['detail'][0]
+            assert error['loc'] == ['body', 'ref_audio']
+            assert message in error['msg']
+            assert 'input' not in error
+            assert sample not in response.text
+            assert not client.app.state.store.jobs
+    finally:
+        client.__exit__(None, None, None)
+        client._temp_data_dir.cleanup()
 
 
 def wait_for_admin_job_status(client: TestClient, job_id: str, allowed: set[str], timeout: float = 2.0) -> dict:

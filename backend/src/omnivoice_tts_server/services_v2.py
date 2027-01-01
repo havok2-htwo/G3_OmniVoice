@@ -1842,8 +1842,9 @@ class QueueService:
         instructions_hash = hashlib.sha1((request.instructions or '').encode('utf-8')).hexdigest()[:12]
         if task_type == TaskType.base:
             # Clone requests of different voices share a batch: the batch runner passes one clone prompt per item
-            # (runtime_v2 _generate_batch_sync), so the voice does not have to match.
-            voice_key = 'clone'
+            # (runtime_v2 _generate_batch_sync), so the voice does not have to match. A sample sent with the request
+            # gets its own batch: only the model notices a silent or too short one, and that fails the whole batch.
+            voice_key = f'sample:{hashlib.sha1(request.ref_audio).hexdigest()}' if request.ref_audio else 'clone'
         elif task_type == TaskType.voice_design:
             voice_key = instructions_hash
         else:

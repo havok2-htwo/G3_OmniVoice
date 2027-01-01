@@ -143,7 +143,7 @@ def wav_data_url(raw: bytes) -> str:
     return 'data:audio/wav;base64,' + base64.b64encode(raw).decode('ascii')
 
 
-@pytest.mark.parametrize(('frames', 'sample_rate'), [(240_000, 24_000), (499_978, 50_000)])
+@pytest.mark.parametrize(('frames', 'sample_rate'), [(240_000, 24_000), (499_978, 96_000)])
 def test_synthesis_accepts_wav_reference_and_keeps_decoded_bytes(frames, sample_rate) -> None:
     raw = make_wav_bytes(frames, sample_rate)
     client = make_client()
@@ -159,6 +159,18 @@ def test_synthesis_accepts_wav_reference_and_keeps_decoded_bytes(frames, sample_
         client._temp_data_dir.cleanup()
 
 
+def test_blank_reference_counts_as_not_sent() -> None:
+    client = make_client()
+    try:
+        response = client.post('/api/v1/synthesize', json={'input': 'Hallo.', 'voice': 'Auto Voice', 'ref_audio': ''})
+        assert response.status_code == 200, response.text
+        job = client.app.state.store.jobs[response.json()['job_id']]
+        assert job.request.ref_audio is None
+    finally:
+        client.__exit__(None, None, None)
+        client._temp_data_dir.cleanup()
+
+
 @pytest.mark.parametrize('route', ['/api/v1/synthesize', '/api/v1/synthesize/stream', '/v1/audio/speech', '/v1/jobs'])
 def test_synthesis_rejects_bad_reference_before_queuing(route, tmp_path) -> None:
     raw = make_wav_bytes()
@@ -166,7 +178,8 @@ def test_synthesis_rejects_bad_reference_before_queuing(route, tmp_path) -> None
     path.write_bytes(raw)
     samples = [
         (wav_data_url(make_wav_bytes(240_001)), None, '10 seconds'),
-        (wav_data_url(make_wav_bytes(499_979, 50_000)), None, '1 MB'),
+        (wav_data_url(make_wav_bytes(499_979, 96_000)), None, '1 MB'),
+        (wav_data_url(make_wav_bytes(3_000, 47_999)), None, 'ordinary sample rate'),
         (wav_data_url(b'not a WAV recording'), None, 'WAV recording'),
         (wav_data_url(raw[:-2]), None, 'WAV recording'),
         ('data:audio/wav;base64,@!', None, 'valid base64'),

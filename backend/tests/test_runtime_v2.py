@@ -758,6 +758,49 @@ def test_clone_requests_of_different_voices_share_a_batch(tmp_path) -> None:
     assert voice_a != other_language
 
 
+@pytest.mark.parametrize('stream', [False, True])
+def test_a_sample_the_model_refuses_fails_only_its_own_request(tmp_path, monkeypatch, stream) -> None:
+    from omnivoice_tts_server.services_v2 import EventHub, QueueService
+
+    install_fake_omnivoice(monkeypatch)
+    build_prompt = FakeOmniVoiceModel.create_voice_clone_prompt
+
+    def refuse_silence(self, ref_audio, ref_text, preprocess_prompt=True):
+        if ref_text == 'SILENCE':
+            raise ValueError('Reference audio is empty after silence removal.')
+        return build_prompt(self, ref_audio, ref_text, preprocess_prompt)
+
+    monkeypatch.setattr(FakeOmniVoiceModel, 'create_voice_clone_prompt', refuse_silence)
+    settings = make_settings(tmp_path, active_model=OMNIVOICE_BASE_ALIAS, batch_wait_ms=200)
+    store = InMemoryStore(max_queue_size=8)
+    store.active_model = OMNIVOICE_BASE_ALIAS
+    store.voice_profiles['v1'] = VoiceProfileRecord(
+        voice_id='v1', name='SonjaV2', source='custom', created_at=utcnow(), audio_bytes=make_wav_bytes(),
+        content_type='audio/wav', filename='s.wav', ref_text='SONJA', consent=True,
+    )
+    base = dict(input='Hallo.', model=OMNIVOICE_BASE_ALIAS, task_type=TaskType.base, stream=stream)
+
+    def sample(frame: bytes, ref_text: str) -> SpeechRequest:
+        return SpeechRequest(**base, ref_audio=wav_data_url(make_wav_bytes()[:-2] + frame), ref_text=ref_text)
+
+    async def run() -> list[str]:
+        queue = QueueService(store, OmniVoiceSynthesizer(settings=settings, store=store), EventHub(store), settings)
+        await queue.start_worker()
+        try:
+            jobs = [await queue.submit(request) for request in (
+                SpeechRequest(**base, voice='SonjaV2'), sample(b'\x00\x00', 'SILENCE'), sample(b'\x01\x00', 'GOOD'),
+            )]
+            for _ in range(200):
+                if all(job.status.value in {'completed', 'failed'} for job in jobs):
+                    break
+                await asyncio.sleep(0.05)
+            return [job.status.value for job in jobs]
+        finally:
+            await queue.stop_worker()
+
+    assert asyncio.run(run()) == ['completed', 'failed', 'completed']
+
+
 
 def test_render_batch_can_skip_the_trim_and_trim_idle_does_it(tmp_path, monkeypatch) -> None:
     install_fake_omnivoice(monkeypatch)

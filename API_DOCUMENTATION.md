@@ -258,7 +258,8 @@ Notes:
 - `voice` is a saved custom voice id for `Base` clone requests.
 - For a one-request clone on OmniVoice, Ming or Audio8, use `task_type: "Base"` with `ref_audio` and the
   corresponding transcript in `ref_text`. Encode the WAV file bytes as standard base64 and prefix them with
-  `data:audio/wav;base64,`. The WAV may be at most **1 MB (1,000,000 decoded bytes)** and **10 seconds**.
+  `data:audio/wav;base64,`. The WAV may be at most **1 MB (1,000,000 decoded bytes)** and **10 seconds**,
+  at an ordinary sample rate from 8 to 96 kHz.
   Leave `voice` out or set it to `null`. Paths, remote URLs, invalid audio, oversized samples and a request
   that combines `voice` with `ref_audio` return HTTP `422`. The reference recording is excluded from logs
   and debug output. With debug recording off, its cached voice prompt expires within five minutes of last use.

@@ -98,8 +98,8 @@ Useful notes:
 - `instructions` is used by `VoiceDesign`; unsupported instruction words are rejected by OmniVoice.
   On Ming it is the free-form delivery instruction (see "Ming delivery controls").
 - For a one-request clone, send a WAV as `data:audio/wav;base64,` followed by its base64 bytes and put its
-  transcript in `ref_text`. The limit is 1 MB (1,000,000 decoded bytes) and 10 seconds. Invalid WAV,
-  excess size or duration, paths, remote URLs and any non-null `voice` sent with `ref_audio` return `422`.
+  transcript in `ref_text`. The limit is 1 MB (1,000,000 decoded bytes) and 10 seconds, at an
+  ordinary sample rate from 8 to 96 kHz. Invalid WAV, excess size or duration, an odd sample rate, paths, remote URLs and any non-null `voice` sent with `ref_audio` return `422`.
   Use a saved voice ID in `voice` to reuse a profile.
 - `response_format` accepts `wav`, `mp3` and `opus` for non-streaming audio responses. `opus` is Ogg/Opus
   (`audio/ogg`, file ending `.opus`), as OpenAI delivers it; it needs an ffmpeg with `libopus`.

@@ -180,7 +180,7 @@ class SpeechRequest(BaseModel):
     @field_validator('ref_audio', mode='before')
     @classmethod
     def _validate_reference_audio(cls, value: Any, info: ValidationInfo) -> bytes | None:
-        if value is None:
+        if value is None or value == '':
             return None
         if info.data.get('voice') is not None:
             raise ValueError('Use either voice or ref_audio. The two fields cannot be combined.')
